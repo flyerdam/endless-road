@@ -624,7 +624,9 @@ function stitchHosts(verts: Vertex[], segs: Segment[]): void {
       const len = Math.sqrt(dx * dx + dz * dz) || 1;
       const sin = Math.abs((dx * tz - dz * tx) / len);
       const nearPlaza = (V.host.trimA > 0 && V.hs < V.host.trimA + PLAZA_KEEP_OUT) || (V.host.trimB < V.host.length && V.hs > V.host.trimB - PLAZA_KEEP_OUT);
-      if (sin < MIN_ENTRY_SIN || nearPlaza) {
+      // Ani przy tunelu (wlot byłby w górze nad drogą).
+      const nearTunnel = (V.host.tunnels ?? []).some(([a, b]) => V.hs! > a - 60 && V.hs! < b + 60);
+      if (sin < MIN_ENTRY_SIN || nearPlaza || nearTunnel) {
         removed.add(sg);
         continue;
       }

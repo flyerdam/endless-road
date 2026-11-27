@@ -140,25 +140,65 @@ export function computeLayout(grid: RegionGrid, i: number, j: number): NodeLayou
     used.add(c.q);
     chosen.push(c);
   }
-  // Autostrada nigdy nie kończy się na placu: gdy w węźle zostaje autostrada bez
-  // pary, a żadnej pary jeszcze nie ma (np. trzy autostrady co 120°), przelotową
-  // zostaje najprostsza para (autostrada może w węźle skręcić o ok. 75°).
-  const leftover = () => hw.filter((l) => !used.has(l));
-  if (chosen.length === 0 && hw.length >= 2) {
-    let best: { p: NodeLink; q: NodeLink; dot: number } | null = null;
-    for (let x = 0; x < hw.length; x++) {
-      for (let y = x + 1; y < hw.length; y++) {
-        const [ax, az] = dirOf(hw[x]!);
-        const [bx, bz] = dirOf(hw[y]!);
-        const dot = ax * bx + az * bz;
-        if (dot < 0.25 && (!best || dot < best.dot)) best = { p: hw[x]!, q: hw[y]!, dot };
+  // Autostrada nigdy nie kończy się na placu: gdy w węźle zostają autostrady bez
+  // pary (np. trzy autostrady co 120°), przelotową zostaje najprostsza z nich
+  // (autostrada może w węźle skręcić o ok. 75°).
+  // Cztery autostrady: jeśli zachłanny wybór zostawił dwie bez pary, bierzemy podział
+  // na dwie pary (z trzech możliwych), w którym obie są przelotowe (pełna koniczyna).
+  if (hw.length === 4 && chosen.length < 2) {
+    const dot = (p: NodeLink, q: NodeLink) => {
+      const [ax, az] = dirOf(p);
+      const [bx, bz] = dirOf(q);
+      return ax * bx + az * bz;
+    };
+    let bestSplit: [NodeLink, NodeLink][] | null = null;
+    let bestScore = Infinity;
+    for (const [x, y, u, v] of [
+      [0, 1, 2, 3],
+      [0, 2, 1, 3],
+      [0, 3, 1, 2],
+    ] as const) {
+      const d1 = dot(hw[x]!, hw[y]!);
+      const d2 = dot(hw[u]!, hw[v]!);
+      if (d1 >= 0.25 || d2 >= 0.25) continue;
+      if (d1 + d2 < bestScore) {
+        bestScore = d1 + d2;
+        bestSplit = [
+          [hw[x]!, hw[y]!],
+          [hw[u]!, hw[v]!],
+        ];
       }
     }
-    if (best) {
-      used.add(best.p);
-      used.add(best.q);
-      chosen.push(best);
+    if (bestSplit) {
+      used.clear();
+      chosen.length = 0;
+      // Najpierw prostsza para (niższy poziom).
+      bestSplit.sort((m, n) => dot(m[0], m[1]) - dot(n[0], n[1]));
+      for (const [p, q] of bestSplit) {
+        used.add(p);
+        used.add(q);
+        chosen.push({ p, q });
+      }
     }
+  }
+  const leftover = () => hw.filter((l) => !used.has(l));
+  // Tak samo druga para z pozostałych autostrad (cztery autostrady: koniczyna zamiast trzonu i końca).
+  while (chosen.length < 2) {
+    const rest = leftover();
+    if (rest.length < 2 || (chosen.length > 0 && rest.length < 2)) break;
+    let best: { p: NodeLink; q: NodeLink; dot: number } | null = null;
+    for (let x = 0; x < rest.length; x++) {
+      for (let y = x + 1; y < rest.length; y++) {
+        const [ax, az] = dirOf(rest[x]!);
+        const [bx, bz] = dirOf(rest[y]!);
+        const dot = ax * bx + az * bz;
+        if (dot < 0.25 && (!best || dot < best.dot)) best = { p: rest[x]!, q: rest[y]!, dot };
+      }
+    }
+    if (!best) break;
+    used.add(best.p);
+    used.add(best.q);
+    chosen.push(best);
   }
   // Pozostałe autostrady to trzony węzłów trąbkowych przy parze najbardziej do nich poprzecznej.
   const stems: StemLink[] = [];

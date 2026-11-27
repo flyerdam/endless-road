@@ -4,6 +4,7 @@ import { EDGE_REACH, MIN_ROAD_Y, RegionGrid, segmentRectDist2, type LinkKind, ty
 import { MAX_ROUTE_DEVIATION, ROUTING, routeEdge, type Chord } from './edgeRouting';
 import { computeLayout, LEVEL_HEIGHT, pairOf, RAMP_REACH, rampApproach, STEM_CUT, type NodeLayout, type ThroughPair } from './junctions';
 import { JUNCTION_TRIM } from './roadProfile';
+import { anyTurn, dubins, firstDubins, type PathResult, type Pose } from './interchangePaths';
 import type { Terrain } from './terrain';
 
 /**
@@ -81,10 +82,17 @@ const EDGE_MARGIN = MAX_ROUTE_DEVIATION + 100;
 export const TAPER_LENGTH = 90;
 
 /**
- * Szerokość przekroju w miejscu s jako ułamek pełnej (1 = autostrada,
- * halfWidth drogi krajowej / autostrady = koniec autostrady).
+ * Szerokość przekroju w miejscu s jako ułamek pełnej: na końcu autostrady
+ * (1 = autostrada, halfWidth drogi krajowej / autostrady = koniec autostrady)
+ * i na pasach wyłączenia i włączenia łącznic (0 w miejscu styku z autostradą).
  */
 export function widthFactor(e: RoadEdge, s: number): number {
+  if (e.growA !== undefined || e.growB !== undefined) {
+    let g = 1;
+    if (e.growA !== undefined) g = Math.min(g, Math.max(0, s / e.growA));
+    if (e.growB !== undefined) g = Math.min(g, Math.max(0, (e.length - s) / e.growB));
+    return g;
+  }
   if (e.taperA === undefined && e.taperB === undefined) return 1;
   const narrow = ROAD_SPECS.national.halfWidth / ROAD_SPECS.highway.halfWidth;
   let f = 1;
@@ -99,6 +107,47 @@ export function onDeck(e: RoadEdge, s: number): boolean {
   if (e.bridges) for (const [a, b] of e.bridges) if (s >= a && s <= b) return true;
   return false;
 }
+
+/**
+ * Pas wyłączenia i włączenia (generator v9): łącznica zaczyna się przy krawędzi
+ * pasa autostrady (oś EDGE_LAT m od osi autostrady, zerowa szerokość), poszerza
+ * się na długości *_TAPER, biegnie równolegle (oś LANE_LAT, jak dodatkowy pas)
+ * na długości *_PARALLEL i dopiero potem odbija łukiem.
+ */
+const EDGE_LAT = 9.15;
+const LANE_LAT = EDGE_LAT + 4.25;
+const RUN_TAPER = 60;
+const RUN_PARALLEL = 100;
+/** Pętle koniczyny i węzła trąbkowego: zjazd za węzłem w tej odległości, krótszy pas, promień pętli. */
+const LOOP_AT = 150;
+const LOOP_TAPER = 50;
+const LOOP_PARALLEL = 40;
+const LOOP_R = 65;
+/** Węzeł trąbkowy: pętla kończy się tyle metrów za węzłem (na przedłużeniu trzonu), łuk przed pasem włączenia. */
+const TEE_BACK = 230;
+const TEE_R2 = 110;
+/** Promień łuku zjazdu do placu albo skrzyżowania T (m). */
+const RAMP_R = 55;
+
+/** Czy miejsce s drogi leży w tunelu. */
+export function inTunnel(e: RoadEdge, s: number): boolean {
+  if (e.tunnels) for (const [a, b] of e.tunnels) if (s >= a && s <= b) return true;
+  return false;
+}
+
+/**
+ * Tunel zamiast przekopu: droga biegnie pod górą, gdy przekop byłby głębszy niż
+ * TUNNEL_DEPTH (na osi i po obu stronach jezdni), a portale stoją tam, gdzie
+ * przekop ma jeszcze PORTAL_DEPTH. Krótsze niż MIN_TUNNEL zostają przekopem.
+ */
+const TUNNEL_DEPTH = 20;
+const PORTAL_DEPTH = 10;
+const MIN_TUNNEL = 100;
+/** Tunele nie zaczynają się bliżej węzła niż tyle metrów za płaskim końcem drogi. */
+const TUNNEL_NODE_GAP = 60;
+/** Tunel nie bliżej węzła niż tyle metrów: autostrada (strefa zjazdów i łącznic) i inne drogi. */
+const TUNNEL_HIGHWAY_GAP = 900;
+const TUNNEL_ROAD_GAP = 250;
 
 /** Skrajnia pod mostem łącznicy: jezdnia łącznicy co najmniej tyle nad drogą pod spodem (m). */
 const BRIDGE_CLEARANCE = 8.2;
@@ -146,6 +195,47 @@ function crossingsOf(xs: Float64Array, zs: Float64Array, ss: Float64Array, other
   return out;
 }
 
+/** Najmniejsza odległość łuku łącznicy w prawo od osi autostrad, które łączy (m). */
+const WEDGE_CLEARANCE = 12;
+
+/** Czy wszystkie punkty leżą co najmniej d m od łamanej `line`. */
+function clearOfLine(pts: readonly [number, number][], line: readonly [number, number][], d: number): boolean {
+  for (const [x, z] of pts) {
+    for (let k = 0; k + 1 < line.length; k++) {
+      const [ax, az] = line[k]!;
+      const dx = line[k + 1]![0] - ax;
+      const dz = line[k + 1]![1] - az;
+      const l2 = dx * dx + dz * dz;
+      const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)) : 0;
+      const px = ax + dx * t - x;
+      const pz = az + dz * t - z;
+      if (px * px + pz * pz < d * d) return false;
+    }
+  }
+  return true;
+}
+
+/** Czy wszystkie punkty leżą co najmniej d m od osi każdej z dróg `edges`. */
+function clearOf(pts: readonly [number, number][], edges: readonly RoadEdge[], d: number): boolean {
+  for (const [x, z] of pts) {
+    for (const e of edges) {
+      if (x < e.minX - d || x > e.maxX + d || z < e.minZ - d || z > e.maxZ + d) continue;
+      for (let k = 0; k + 1 < e.count; k++) {
+        const ax = e.xs[k]!;
+        const az = e.zs[k]!;
+        const dx = e.xs[k + 1]! - ax;
+        const dz = e.zs[k + 1]! - az;
+        const l2 = dx * dx + dz * dz;
+        const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)) : 0;
+        const px = ax + dx * t - x;
+        const pz = az + dz * t - z;
+        if (px * px + pz * pz < d * d) return false;
+      }
+    }
+  }
+  return true;
+}
+
 /** Odstęp próbek wzdłuż drogi (m). */
 export const SAMPLE_SPACING = 5;
 /** Na tej długości od węzła profil drogi łagodnie dochodzi do wysokości skrzyżowania. */
@@ -177,6 +267,8 @@ export interface RoadEdge {
   deckB: number;
   /** Dodatkowe płyty mostów w środku drogi: przedziały [s0, s1] (łącznica nad drogą naziemną). */
   bridges?: readonly (readonly [number, number])[];
+  /** Tunele: przedziały [s0, s1], w których droga biegnie pod górą (teren nad nią zostaje). */
+  tunnels?: readonly (readonly [number, number])[];
   /** Dla zjazdów: węzeł, autostrada, do której prowadzą, i miejsce styku z nią. */
   ramp?: RampInfo;
   /** Jezdnię rysujemy od trimA do trimB metrów długości (place, wloty ulic). */
@@ -196,6 +288,9 @@ export interface RoadEdge {
    */
   taperA?: number;
   taperB?: number;
+  /** Łącznica: szerokość rośnie od zera na pierwszych growA m (pas wyłączenia) i maleje na ostatnich growB m (pas włączenia). */
+  growA?: number;
+  growB?: number;
   /** Próbki osi drogi: x, z, wysokość jezdni, przebyta długość. */
   xs: Float64Array;
   zs: Float64Array;
@@ -504,6 +599,45 @@ export class RoadNetwork {
       maxZ = Math.max(maxZ, path.zs[k]!);
     }
 
+    // Tunele: najmniejsza głębokość przekopu na osi i przy obu krawędziach (wąski grzbiet to przekop).
+    const tunnels: [number, number][] = [];
+    {
+      const off = spec.halfWidth + 8;
+      const depth = new Float64Array(n);
+      for (let k = 0; k < n; k++) {
+        const x = path.xs[k]!;
+        const z = path.zs[k]!;
+        const k0 = Math.max(0, k - 1);
+        const k1 = Math.min(n - 1, k + 1);
+        const tx = path.xs[k1]! - path.xs[k0]!;
+        const tz = path.zs[k1]! - path.zs[k0]!;
+        const tl = sqrtLen(tx, tz) || 1;
+        const nx = -tz / tl;
+        const nz = tx / tl;
+        const h = Math.min(this.terrain.heightAt(x, z), this.terrain.heightAt(x + nx * off, z + nz * off), this.terrain.heightAt(x - nx * off, z - nz * off));
+        depth[k] = h - profile[k]!;
+      }
+      // Z dala od węzłów: zjazdy, łącznice i skrzyżowania T biegną przy drodze w terenie.
+      const gap = kind === 'highway' ? TUNNEL_HIGHWAY_GAP : TUNNEL_ROAD_GAP;
+      const lo = Math.max(flatA + TUNNEL_NODE_GAP, gap);
+      const hi = length - Math.max(flatB + TUNNEL_NODE_GAP, gap);
+      let k = 0;
+      while (k < n) {
+        if (depth[k]! < PORTAL_DEPTH || ss[k]! < lo || ss[k]! > hi) {
+          k++;
+          continue;
+        }
+        let e = k;
+        let deep = false;
+        while (e + 1 < n && depth[e + 1]! >= PORTAL_DEPTH && ss[e + 1]! <= hi) {
+          e++;
+          if (depth[e]! >= TUNNEL_DEPTH) deep = true;
+        }
+        if (deep && ss[e]! - ss[k]! >= MIN_TUNNEL) tunnels.push([ss[k]!, ss[e]!]);
+        k = e + 1;
+      }
+    }
+
     // Autostrada przelotowa nie kończy się na placu: obie krawędzie stykają się w węźle.
     // Trzon węzła trąbkowego kończy się STEM_CUT m przed węzłem (dalej łącznice).
     const trimA = stemA ? STEM_CUT : pairA ? 0 : this.junctionRadius(i1, j1) * JUNCTION_TRIM;
@@ -523,6 +657,7 @@ export class RoadNetwork {
       deckB,
       trimA,
       trimB,
+      ...(tunnels.length > 0 ? { tunnels } : {}),
       ...(endA ? { taperA: Math.min(STEM_CUT, length * 0.3) } : {}),
       ...(endB ? { taperB: length - Math.min(STEM_CUT, length * 0.3) } : {}),
       xs: path.xs,
@@ -574,16 +709,48 @@ export class RoadNetwork {
         // Koniec zjazdu: skrzyżowanie T na drodze poprzecznej po stronie zjazdu
         // (jak w prawdziwym węźle typu romb), a gdy takiej nie ma, plac w węźle.
         const terminal = this.rampTerminal(i, j, p, slot);
-        const pts: [number, number][] = [onHighway(reach, 7.3), onHighway(reach - 110, 19), onHighway(reach - 230, 31)];
+        // Pas wyłączenia (zjazd) albo włączenia (wjazd) wzdłuż autostrady, potem łuki do
+        // placu albo do skrzyżowania T na drodze poprzecznej (krzywa Dubinsa o stałym promieniu).
+        const run = RUN_TAPER + Math.floor(RUN_PARALLEL / 10) * 10;
+        const lane: [number, number][] = [];
+        for (let d = 0; d <= run + 1e-6; d += 10) lane.push(onHighway(reach - d, EDGE_LAT + (LANE_LAT - EDGE_LAT) * Math.min(1, d / RUN_TAPER)));
+        const [hx0, hz0] = onHighway(reach - run, 0);
+        const [hx1, hz1] = onHighway(reach - run - 2, 0);
+        const hl = sqrtLen(hx1 - hx0, hz1 - hz0) || 1;
+        // Kierunek jazdy autostradą do węzła w miejscu, gdzie kończy się pas równoległy.
+        const toNode: [number, number] = [(hx1 - hx0) / hl, (hz1 - hz0) / hl];
+        const laneEnd = lane[lane.length - 1]!;
+        // Ostatni odcinek: prosto na plac (po dwusiecznej ćwiartki) albo na drogę poprzeczną.
+        let ax: number;
+        let az: number;
+        let dx: number;
+        let dz: number;
+        const tail: [number, number][] = [];
         if (terminal) {
           const t = terminal.point;
-          // Punkty przy autostradzie liczymy względem jej rzeczywistego przebiegu (para może
-          // być wygięta), żeby zjazd nigdy nie wszedł pod nią poza płytą mostu.
-          pts.push(onHighway(120, 46), [t.x + p.tx * slot.side * 22, t.z + p.tz * slot.side * 22], [t.x, t.z]);
+          dx = -p.tx * slot.side;
+          dz = -p.tz * slot.side;
+          ax = t.x - dx * 35;
+          az = t.z - dz * 35;
+          tail.push([t.x - dx * 15, t.z - dz * 15], [t.x, t.z]);
         } else {
-          pts.push(onHighway(95, 40), [N.x + bx * (R + 16), N.z + bz * (R + 16)], [N.x + bx * R * JUNCTION_TRIM, N.z + bz * R * JUNCTION_TRIM]);
+          dx = -bx;
+          dz = -bz;
+          ax = N.x + bx * (R + 40);
+          az = N.z + bz * (R + 40);
+          tail.push([N.x + bx * (R + 16), N.z + bz * (R + 16)], [N.x + bx * R * JUNCTION_TRIM, N.z + bz * R * JUNCTION_TRIM]);
         }
-        if (!slot.exit) pts.reverse();
+        let pts: [number, number][];
+        if (slot.exit) {
+          const mid = firstDubins({ x: laneEnd[0], z: laneEnd[1], hx: toNode[0], hz: toNode[1] }, { x: ax, z: az, hx: dx, hz: dz }, [RAMP_R, 42, 32].map(anyTurn));
+          if (!mid) continue;
+          pts = [...lane, ...mid.pts, ...tail];
+        } else {
+          // Wjazd: ta sama droga w drugą stronę (z placu na pas włączenia).
+          const mid = firstDubins({ x: ax, z: az, hx: -dx, hz: -dz }, { x: laneEnd[0], z: laneEnd[1], hx: -toNode[0], hz: -toNode[1] }, [RAMP_R, 42, 32].map(anyTurn));
+          if (!mid) continue;
+          pts = [...[...tail].reverse(), [ax, az], ...mid.pts.slice(0, -1), ...[...lane].reverse()];
+        }
         const path = sampleHermite(pts, null, null);
         const n = path.xs.length;
         const ss = new Float64Array(n);
@@ -665,10 +832,11 @@ export class RoadNetwork {
             road: terminal ? { edge: terminal.edge, s: terminal.s } : null,
           },
           bridges: bridges.length > 0 ? bridges : undefined,
-          // Pierwsze metry zjazdu (i ostatnie wjazdu) leżą na poboczu autostrady;
-          // przy drodze poprzecznej jezdnia zjazdu zaczyna się od jej krawędzi.
-          trimA: slot.exit ? 45 : roadHalf,
-          trimB: slot.exit ? length - roadHalf : length - 45,
+          // Zjazd zaczyna się pasem wyłączenia o zerowej szerokości (wjazd kończy pasem włączenia);
+          // przy drodze poprzecznej jezdnia zjazdu kończy się na jej krawędzi.
+          trimA: slot.exit ? 0 : roadHalf,
+          trimB: slot.exit ? length - roadHalf : length,
+          ...(slot.exit ? { growA: RUN_TAPER } : { growB: RUN_TAPER }),
           ...(terminal ? (slot.exit ? { capB: { edge: terminal.edge, half: roadHalf } } : { capA: { edge: terminal.edge, half: roadHalf } }) : {}),
           xs: path.xs,
           zs: path.zs,
@@ -740,41 +908,53 @@ export class RoadNetwork {
     const plazaR = L.plaza > 0 ? Math.max(L.plaza, 20) : 0;
     // Nad placem i płytami mostów w węźle łącznica biegnie po moście.
     const deckR = Math.max(L.maxSpan, plazaR + 40) + 30;
-    const R = 65;
-    /** Środek pętli w ćwiartce między kierunkami (ax, az) i (bx, bz) wychodzącymi z węzła. */
-    const loopCenter = (ax: number, az: number, bx: number, bz: number): { C: [number, number]; along: number } => {
-      const cos = ax * bx + az * bz;
-      const sinHalf = Math.sqrt(Math.max(0, (1 - cos) / 2));
-      const cosHalf = Math.sqrt(Math.max(0, (1 + cos) / 2));
-      const dist = Math.min(280, (R + 48) / Math.max(sinHalf, 0.3));
-      let cx = ax + bx;
-      let cz = az + bz;
-      const cl = Math.sqrt(cx * cx + cz * cz) || 1;
-      cx /= cl;
-      cz /= cl;
-      return { C: [N.x + cx * dist, N.z + cz * dist], along: dist * cosHalf };
+    /** Kierunek jazdy po ramieniu `a` w odległości dist od węzła (away: +1 od węzła). */
+    const headingOn = (a: Arm, dist: number, away: 1 | -1): [number, number] => {
+      const p = onArm(a, dist, 0, away);
+      const q = onArm(a, dist + away * 2, 0, away);
+      const dx = q[0] - p[0];
+      const dz = q[1] - p[1];
+      const l = Math.sqrt(dx * dx + dz * dz) || 1;
+      return [dx / l, dz / l];
     };
-    /** Pięć punktów pętli (5 × 45°) wokół C, zaczynając od kierunku jazdy e0 → e1. */
-    const loopPoints = (C: [number, number], e0: [number, number, number], e1: [number, number, number]): [number, number][] => {
-      let ux = e1[0] - C[0];
-      let uz = e1[1] - C[1];
-      const ul = Math.sqrt(ux * ux + uz * uz) || 1;
-      ux /= ul;
-      uz /= ul;
-      // Kierunek obrotu: pierwszy krok po okręgu kontynuuje jazdę od e0 do e1.
-      const sense = -uz * (e1[0] - e0[0]) + ux * (e1[1] - e0[1]) > 0 ? 1 : -1;
+    /** Poza na ramieniu: punkt lat m w prawo od kierunku jazdy i ten kierunek. */
+    const poseOn = (a: Arm, dist: number, lat: number, away: 1 | -1): Pose => {
+      const [x, z] = onArm(a, dist, lat, away);
+      const [hx, hz] = headingOn(a, dist, away);
+      return { x, z, hx, hz };
+    };
+    /** Pas wyłączenia: od miejsca styku (zerowa szerokość) wzdłuż autostrady do pełnej szerokości łącznicy. */
+    const diverge = (a: Arm, dist: number, away: 1 | -1, taper: number, parallel: number): [number, number][] => {
       const out: [number, number][] = [];
-      for (let k = 1; k <= 5; k++) {
-        // Obrót o 45°: (u + u⊥)·√½, bez funkcji trygonometrycznych.
-        const px = -uz * sense;
-        const pz = ux * sense;
-        const nx = (ux + px) * Math.SQRT1_2;
-        const nz = (uz + pz) * Math.SQRT1_2;
-        ux = nx;
-        uz = nz;
-        out.push([C[0] + ux * R, C[1] + uz * R]);
+      for (let d = 0; d <= taper + parallel + 1e-6; d += 10) {
+        const p = onArm(a, dist + away * d, EDGE_LAT + (LANE_LAT - EDGE_LAT) * Math.min(1, d / taper), away);
+        out.push([p[0], p[1]]);
       }
       return out;
+    };
+    /** Pas włączenia: od pełnej szerokości wzdłuż autostrady do miejsca styku (zerowa szerokość). */
+    const merge = (a: Arm, dist: number, away: 1 | -1, taper: number, parallel: number): [number, number][] => {
+      const out: [number, number][] = [];
+      for (let d = taper + parallel; d >= -1e-6; d -= 10) {
+        const p = onArm(a, dist - away * d, EDGE_LAT + (LANE_LAT - EDGE_LAT) * Math.min(1, d / taper), away);
+        out.push([p[0], p[1]]);
+      }
+      return out;
+    };
+    const runLen = (taper: number, parallel: number) => taper + Math.floor(parallel / 10) * 10;
+    /** Pętla lewoskrętu „z koniczyny” z ramienia Xp (za węzłem) do kierunku (tx, tz) przy węźle. */
+    const loopCircle = (Xp: Arm): [number, number] => {
+      const p = onArm(Xp, LOOP_AT + runLen(LOOP_TAPER, LOOP_PARALLEL), LANE_LAT + LOOP_R, 1);
+      return [p[0], p[1]];
+    };
+    /** Pętla węzła trąbkowego: z ramienia Xp za węzłem na przedłużenie trzonu (kierunek u od węzła). */
+    const teeLoop = (Xp: Arm, ux: number, uz: number): [number, number][] | null => {
+      const routX = -uz;
+      const routZ = ux;
+      const a = poseOn(Xp, LOOP_AT + runLen(LOOP_TAPER, LOOP_PARALLEL), LANE_LAT, 1);
+      const w2: Pose = { x: N.x - ux * TEE_BACK + routX * 8, z: N.z - uz * TEE_BACK + routZ * 8, hx: ux, hz: uz };
+      const loop = dubins(a, w2, { first: 1, second: 1, r1: LOOP_R, r2: LOOP_R });
+      return loop ? [...diverge(Xp, LOOP_AT, 1, LOOP_TAPER, LOOP_PARALLEL), ...loop.pts] : null;
     };
     for (const X of arms) {
       for (const Y of arms) {
@@ -788,49 +968,89 @@ export class RoadNetwork {
         const right = Y.dx * X.dz + Y.dz * -X.dx > 0;
         let S: End;
         let T: End;
-        const middle: [number, number][] = [];
         // Łącznica węzła trąbkowego zaczyna się (albo kończy) jako przedłużenie jezdni trzonu.
         let stemStart = false;
         let stemEnd = false;
         let tee = false;
+        let pts: [number, number][];
+        let growA = 0;
+        let growB = 0;
         if (right) {
-          // Łącznica zewnętrzna w klinie między X a Y, z dala od pętli.
-          S = { arm: X, dist: Math.min(RAMP_REACH, X.e.length * 0.32), away: -1 };
-          T = { arm: Y, dist: Math.min(RAMP_REACH, Y.e.length * 0.32), away: 1 };
-          const bx = X.dx + Y.dx;
-          const bz = X.dz + Y.dz;
-          const bl = Math.sqrt(bx * bx + bz * bz) || 1;
-          middle.push([N.x + (bx / bl) * 300, N.z + (bz / bl) * 300]);
+          // Łącznica w prawo: pas wyłączenia przed węzłem, łuk w klinie między X a Y, pas włączenia.
+          // W wąskim klinie (np. trzon blisko ramienia) łuk szukamy dalej od węzła, aż cały
+          // biegnie z dala od obu autostrad; przy trzonie zaczynamy za miejscem jego końca.
+          const run = runLen(RUN_TAPER, RUN_PARALLEL);
+          const first = Math.max(Math.min(RAMP_REACH, X.e.length * 0.32), stemX || stemY ? STEM_CUT + run + 120 : 0);
+          let found: { mid: PathResult; d: number } | null = null;
+          for (let d = first; d <= Math.max(first, Math.min(X.e.length, Y.e.length) * 0.42) && !found; d += 100) {
+            const a = poseOn(X, d - run, LANE_LAT, -1);
+            const b = poseOn(Y, d - run, LANE_LAT, 1);
+            for (const r of [160, 120, 90]) {
+              const mid = dubins(a, b, { first: 1, second: 1, r1: r, r2: r });
+              if (mid && clearOf(mid.pts, [X.e, Y.e], WEDGE_CLEARANCE)) {
+                found = { mid, d };
+                break;
+              }
+            }
+          }
+          if (!found) continue;
+          S = { arm: X, dist: found.d, away: -1 };
+          T = { arm: Y, dist: found.d, away: 1 };
+          pts = [...diverge(X, S.dist, -1, RUN_TAPER, RUN_PARALLEL), ...found.mid.pts, ...merge(Y, T.dist, 1, RUN_TAPER, RUN_PARALLEL).slice(1)];
+          growA = RUN_TAPER;
+          growB = RUN_TAPER;
         } else if (stemX) {
           // Trzon → autostrada po lewej (węzeł trąbkowy): jezdnia trzonu biegnie dalej
-          // prosto, mostem nad autostradą przelotową i placem, potem skręca w lewo
-          // szerokim łukiem wokół pętli i włącza się do autostrady Y za węzłem.
+          // prosto, mostem nad autostradą przelotową i placem, potem łukiem
+          // współśrodkowym z pętlą (wokół niej) i odbija w prawo na pas włączenia.
           tee = true;
           stemStart = true;
           const ux = X.dx;
           const uz = X.dz;
-          // Prawa strona jazdy do węzła (kierunek −u).
-          const rx = uz;
-          const rz = -ux;
-          const lc = loopCenter(Y.dx, Y.dz, -ux, -uz);
-          const far = lc.along + R + 70;
+          // Prawa strona jazdy do węzła (kierunek −u) i od węzła (+u).
+          const rinX = uz;
+          const rinZ = -ux;
+          const Lp = arms.find((a) => a !== X && a === Y)!;
+          const loopC: [number, number] = [N.x - ux * TEE_BACK - rinX * (8 + LOOP_R), N.z - uz * TEE_BACK - rinZ * (8 + LOOP_R)];
+          const c1 = loopCircle(Lp);
           S = { arm: X, dist: STEM_CUT, away: -1 };
-          T = { arm: Y, dist: lc.along + R + 330, away: 1 };
-          const cx = lc.C[0] - N.x;
-          const cz = lc.C[1] - N.z;
-          const cl = Math.sqrt(cx * cx + cz * cz) || 1;
-          const side = onArm(Y, lc.along + R + 120, 45, 1);
-          middle.push(
-            [N.x + ux * 60 + rx * 8, N.z + uz * 60 + rz * 8],
-            [N.x - ux * 60 + rx * 8, N.z - uz * 60 + rz * 8],
-            [N.x - ux * far + rx * 8, N.z - uz * far + rz * 8],
-            [lc.C[0] + (cx / cl) * (R + 95), lc.C[1] + (cz / cl) * (R + 95)],
-            [side[0], side[1]],
-          );
+          const start: Pose = { x: N.x - ux * TEE_BACK + rinX * 8, z: N.z - uz * TEE_BACK + rinZ * 8, hx: -ux, hz: -uz };
+          let mid: PathResult | null = null;
+          let dm = 0;
+          const run = runLen(RUN_TAPER, RUN_PARALLEL);
+          // Pas włączenia tak daleko, żeby łuk przed nim omijał pętlę.
+          // Pętla z drugiego kierunku (ta sama geometria co w gałęzi stemY): łuk ją omija.
+          const loopPts = teeLoop(Lp, ux, uz);
+          for (const r2 of [TEE_R2, 150, 200]) {
+            for (let d = 420; d <= Math.min(Y.e.length * 0.45, 1200) && !mid; d += 40) {
+              const b = poseOn(Y, d - run, LANE_LAT, 1);
+              const c2x = b.x - b.hz * r2;
+              const c2z = b.z + b.hx * r2;
+              if (sqrtLen(c2x - c1[0], c2z - c1[1]) < r2 + LOOP_R + 20) continue;
+              const cand = dubins(start, b, { first: -1, second: 1, r1: 0, r2, c1: loopC });
+              if (!cand || !clearOfLine(cand.pts, loopPts ?? [], 14)) continue;
+              mid = cand;
+              dm = d;
+            }
+            if (mid) break;
+          }
+          if (!mid) continue;
+          T = { arm: Y, dist: dm, away: 1 };
+          const s0 = onArm(X, STEM_CUT, 6, -1);
+          const s1 = onArm(X, STEM_CUT - 110, 7, -1);
+          pts = [
+            [s0[0], s0[1]],
+            [s1[0], s1[1]],
+            [N.x + ux * 60 + rinX * 8, N.z + uz * 60 + rinZ * 8],
+            [N.x - ux * 60 + rinX * 8, N.z - uz * 60 + rinZ * 8],
+          ];
+          for (let d = 100; d < TEE_BACK - 5; d += 40) pts.push([N.x - ux * d + rinX * 8, N.z - uz * d + rinZ * 8]);
+          pts.push([start.x, start.z], ...mid.pts, ...merge(Y, dm, 1, RUN_TAPER, RUN_PARALLEL).slice(1));
+          growB = RUN_TAPER;
         } else if (stemY) {
-          // Autostrada X → trzon (lewy skręt): przez węzeł na ramię Xp, zjazd w prawo
-          // i pętla w ćwiartce między Xp a przedłużeniem trzonu, dalej prosto mostem
-          // nad autostradą i placem na jezdnię trzonu.
+          // Autostrada X → trzon (lewy skręt): przez węzeł na ramię Xp, pas wyłączenia,
+          // pętla 270° w ćwiartce między Xp a przedłużeniem trzonu, dalej prosto
+          // mostem nad autostradą i placem na jezdnię trzonu.
           const Xp = partner(X);
           if (!Xp) continue;
           tee = true;
@@ -838,40 +1058,40 @@ export class RoadNetwork {
           const ux = Y.dx;
           const uz = Y.dz;
           // Prawa strona jazdy od węzła wzdłuż trzonu (kierunek +u).
-          const rx = -uz;
-          const rz = ux;
-          S = { arm: Xp, dist: 150, away: 1 };
+          const routX = -uz;
+          const routZ = ux;
+          S = { arm: Xp, dist: LOOP_AT, away: 1 };
           T = { arm: Y, dist: STEM_CUT, away: 1 };
-          const lc = loopCenter(Xp.dx, Xp.dz, -ux, -uz);
-          middle.push(...loopPoints(lc.C, onArm(Xp, 150, 7.3, 1), onArm(Xp, 240, 22, 1)));
-          middle.push(
-            [N.x - ux * 120 + rx * 8, N.z - uz * 120 + rz * 8],
-            [N.x - ux * 40 + rx * 8, N.z - uz * 40 + rz * 8],
-            [N.x + ux * 60 + rx * 8, N.z + uz * 60 + rz * 8],
-          );
+          const loop = teeLoop(Xp, ux, uz);
+          if (!loop) continue;
+          pts = loop;
+          for (let d = TEE_BACK - 40; d > -60; d -= 40) pts.push([N.x - ux * d + routX * 8, N.z - uz * d + routZ * 8]);
+          const e1 = onArm(Y, STEM_CUT - 110, 7, 1);
+          const e0 = onArm(Y, STEM_CUT, 6, 1);
+          pts.push([e1[0], e1[1]], [e0[0], e0[1]]);
+          growA = LOOP_TAPER;
         } else {
-          // Skręt w lewo jak w koniczynie: za węzłem zjazd w prawo z autostrady X
-          // (ramię przelotowe Xp), pętla 270° w ćwiartce między Xp a Yp i włączenie
-          // do autostrady Y przed węzłem (ramię Yp), dalej przez węzeł na Y.
+          // Skręt w lewo jak w koniczynie: za węzłem pas wyłączenia z autostrady X
+          // (ramię przelotowe Xp), pętla 270° w ćwiartce między Xp a Yp i pas
+          // włączenia do autostrady Y przed węzłem (ramię Yp), dalej przez węzeł na Y.
           const Xp = partner(X);
           const Yp = partner(Y);
           if (!Xp || !Yp) continue;
-          S = { arm: Xp, dist: 150, away: 1 };
-          T = { arm: Yp, dist: 150, away: -1 };
-          const lc = loopCenter(Xp.dx, Xp.dz, Yp.dx, Yp.dz);
-          middle.push(...loopPoints(lc.C, onArm(Xp, 150, 7.3, 1), onArm(Xp, 240, 22, 1)));
+          S = { arm: Xp, dist: LOOP_AT, away: 1 };
+          T = { arm: Yp, dist: LOOP_AT, away: -1 };
+          const run = runLen(LOOP_TAPER, LOOP_PARALLEL);
+          const a = poseOn(Xp, LOOP_AT + run, LANE_LAT, 1);
+          const b = poseOn(Yp, LOOP_AT + run, LANE_LAT, -1);
+          const loop = firstDubins(a, b, [LOOP_R, 55].map((r) => [{ first: 1, second: 1, r1: r, r2: r }] as const));
+          if (!loop) continue;
+          pts = [...diverge(Xp, LOOP_AT, 1, LOOP_TAPER, LOOP_PARALLEL), ...loop.pts, ...merge(Yp, LOOP_AT, -1, LOOP_TAPER, LOOP_PARALLEL).slice(1)];
+          growA = LOOP_TAPER;
+          growB = LOOP_TAPER;
         }
-        // Jezdnia trzonu przechodzi w łącznicę na środku pasa ruchu (6 m od osi).
-        const start = onArm(S.arm, S.dist, stemStart ? 6 : 7.3, S.away);
-        // Drugi punkt: 130 m dalej w kierunku jazdy po autostradzie źródłowej.
-        const second = stemStart
-          ? onArm(S.arm, S.dist - 110, 7, S.away)
-          : onArm(S.arm, S.dist + (S.away === -1 ? -130 : 90), S.away === -1 ? 24 : 22, S.away);
-        const end = onArm(T.arm, T.dist, stemEnd ? 6 : 7.3, T.away);
-        const before = stemEnd
-          ? onArm(T.arm, T.dist - 110, 7, T.away)
-          : onArm(T.arm, T.dist + (T.away === 1 ? -130 : 90), T.away === 1 ? 24 : 22, T.away);
-        const pts: [number, number][] = [[start[0], start[1]], [second[0], second[1]], ...middle, [before[0], before[1]], [end[0], end[1]]];
+        const start = onArm(S.arm, S.dist, 0, S.away);
+        const end = onArm(T.arm, T.dist, 0, T.away);
+        if (stemStart) start[2] = onArm(S.arm, S.dist, 6, S.away)[2];
+        if (stemEnd) end[2] = onArm(T.arm, T.dist, 6, T.away)[2];
         const reachX = S.dist;
         const reachY = T.dist;
         const srcY = (s: number) => onArm(S.arm, Math.max(0, S.dist + (S.away === -1 ? -s : s)), 0, S.away)[2];
@@ -970,8 +1190,11 @@ export class RoadNetwork {
             road: null,
             target: { highway: T.arm.e, attachS: attachY, dir: dirOn(T) },
           },
-          trimA: stemStart ? 0 : 45,
-          trimB: stemEnd ? length : length - 45,
+          // Łącznica zaczyna się pasem wyłączenia o zerowej szerokości (i kończy pasem włączenia).
+          trimA: 0,
+          trimB: length,
+          ...(growA > 0 ? { growA } : {}),
+          ...(growB > 0 ? { growB } : {}),
           xs: path.xs,
           zs: path.zs,
           ys: profile,

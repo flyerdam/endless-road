@@ -5,7 +5,7 @@ import { MID, MIN_ROAD_Y } from '../src/world/regions';
 import { meshHeightAt } from '../src/world/chunkGeometry';
 import { buildRoadGeometry } from '../src/world/roadGeometry';
 import { MAX_ROUTE_DEVIATION } from '../src/world/edgeRouting';
-import { ROAD_SPECS, SAMPLE_SPACING, type RoadEdge } from '../src/world/roads';
+import { ROAD_SPECS, SAMPLE_SPACING, type RoadEdge, inTunnel, widthFactor } from '../src/world/roads';
 import { createWorld } from '../src/world/world';
 
 const world = createWorld(seedFromString('mazury'));
@@ -351,10 +351,14 @@ describe('drogi', () => {
         const trimB = e.length - world.roads.junctionRadius(e.b.i, e.b.j) * 0.85;
         for (let k = 1; k < e.count - 1; k += step[lod]! * 3) {
           if (e.ss[k]! < trimA || e.ss[k]! > trimB) continue;
+          // W tunelu nad jezdnią jest góra (tak ma być).
+          if (inTunnel(e, e.ss[k]!)) continue;
           const tx = e.xs[k + 1]! - e.xs[k - 1]!;
           const tz = e.zs[k + 1]! - e.zs[k - 1]!;
           const len = Math.sqrt(tx * tx + tz * tz);
-          for (let o = -hw; o <= hw + 1e-9; o += hw / 3) {
+          // Pas wyłączenia i włączenia łącznicy jest węższy (od zera przy autostradzie).
+          const w = hw * widthFactor(e, e.ss[k]!);
+          for (let o = -w; o <= w + 1e-9; o += Math.max(w, 0.01) / 3) {
             const h = ground(e.xs[k]! - (tz / len) * o, e.zs[k]! + (tx / len) * o);
             worst = Math.max(worst, h - (e.ys[k]! + yOff[lod]!));
           }

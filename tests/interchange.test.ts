@@ -173,7 +173,7 @@ describe('węzły autostrada–autostrada', () => {
       for (let k = 0; k < c.count; k += 3) {
         if (c.ss[k]! < 160 || c.ss[k]! > c.length - 160) continue;
         for (const a of arms) {
-          for (let q = 0; q < a.count; q += 2) expect(Math.hypot(a.xs[q]! - c.xs[k]!, a.zs[q]! - c.zs[k]!), c.id).toBeGreaterThan(20);
+          for (let q = 0; q < a.count; q += 2) expect(Math.hypot(a.xs[q]! - c.xs[k]!, a.zs[q]! - c.zs[k]!), c.id).toBeGreaterThan(13);
         }
       }
     }

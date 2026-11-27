@@ -1,7 +1,7 @@
 import { smoothstep } from '../core/math';
 import { CHUNK_SIZE, LOD_RESOLUTION } from './constants';
 import { junctionShape } from './junctionGeometry';
-import { onDeck, ROAD_SPECS, widthFactor, type RoadEdge, type RoadKind, type RoadNetwork } from './roads';
+import { inTunnel, onDeck, ROAD_SPECS, widthFactor, type RoadEdge, type RoadKind, type RoadNetwork } from './roads';
 
 /** Bok kubełka indeksu przestrzennego (m). */
 const BUCKET = 32;
@@ -51,6 +51,8 @@ export interface RoadHit {
   barrier: boolean;
   /** Płyta mostu: pod nią nie ma gruntu, a po bokach stoją bariery. */
   deck: boolean;
+  /** Tunel: nad jezdnią jest góra (teren wyżej niż droga), po bokach ściany. */
+  tunnel: boolean;
 }
 
 /**
@@ -113,9 +115,20 @@ export class RoadField {
         // Przewężenie na końcu autostrady: węższa jezdnia, bez bariery.
         const wf = widthFactor(e, mid);
         const barrier = e.kind === 'highway' && wf === 1 && e.ss[k + 1]! > trimA && e.ss[k]! < trimB;
-        const deck = onDeck(e, mid);
+        // 1: płyta mostu, 2: tunel (teren nad drogą zostaje nietknięty).
+        const deck = inTunnel(e, mid) ? 2 : onDeck(e, mid) ? 1 : 0;
         const half = spec.halfWidth * wf;
-        this.add(e.xs[k]!, e.zs[k]!, e.xs[k + 1]!, e.zs[k + 1]!, e.ys[k]!, e.ys[k + 1]!, inner - spec.halfWidth + half, outer - spec.halfWidth + half, half, KIND_CODE[e.kind], barrier, id, deck);
+        // Odcinek tuż przed tunelem nie spłaszcza terenu za swoim końcem (w głębi góry, w tunelu).
+        // (Wszystkie odcinki, których wpływ sięga za portal: zasięg nasypu i rdzenia.)
+        let endMask = 0;
+        if (deck !== 2 && e.tunnels) {
+          const reach = Math.max(outer, half + MAX_CORE_EXTRA) + 5;
+          for (const [ta, tb] of e.tunnels) {
+            if (ta >= e.ss[k + 1]! && ta - e.ss[k + 1]! < reach) endMask |= 2;
+            if (tb <= e.ss[k]! && e.ss[k]! - tb < reach) endMask |= 1;
+          }
+        }
+        this.add(e.xs[k]!, e.zs[k]!, e.xs[k + 1]!, e.zs[k + 1]!, e.ys[k]!, e.ys[k + 1]!, inner - spec.halfWidth + half, outer - spec.halfWidth + half, half, KIND_CODE[e.kind], barrier, id, deck, endMask);
       }
     }
     for (const p of pads.values()) {
@@ -123,7 +136,7 @@ export class RoadField {
       const r = junctionShape(roads, p.i, p.j)?.roundabout?.outer ?? roads.junctionRadius(p.i, p.j);
       // Teren spłaszczamy pod całym placem (z wyokrągleniami), a „skrzyżowanie” dla pojazdu to sam plac.
       const inner = (junctionShape(roads, p.i, p.j)?.radius ?? r) + PAD_MARGIN;
-      this.add(p.x, p.z, p.x, p.z, p.y, p.y, inner, inner + PAD_EMBANKMENT, r, KIND_CODE.junction, false, this.nextRoadId++, false);
+      this.add(p.x, p.z, p.x, p.z, p.y, p.y, inner, inner + PAD_EMBANKMENT, r, KIND_CODE.junction, false, this.nextRoadId++, 0);
     }
   }
 
@@ -140,7 +153,8 @@ export class RoadField {
     kind: number,
     barrier: boolean,
     roadId: number,
-    deck: boolean,
+    deck: number,
+    endMask = 0,
   ) {
     const reach = Math.max(outer, halfWidth + MAX_CORE_EXTRA);
     const minX = Math.min(ax, bx) - reach;
@@ -150,7 +164,7 @@ export class RoadField {
     if (maxX < this.x0 || minX > this.x0 + this.size || maxZ < this.z0 || minZ > this.z0 + this.size) return;
 
     const index = this.segs.length;
-    this.segs.push(ax, az, bx, bz, ay, by, inner, outer, halfWidth, kind, barrier ? 1 : 0, roadId, deck ? 1 : 0);
+    this.segs.push(ax, az, bx, bz, ay, by, inner, outer, halfWidth, kind, barrier ? 1 : 0, roadId, deck, endMask);
     const bx0 = this.bucketOf(minX - this.x0);
     const bx1 = this.bucketOf(maxX - this.x0);
     const bz0 = this.bucketOf(minZ - this.z0);
@@ -191,12 +205,17 @@ export class RoadField {
       const dz = s[o + 3]! - az;
       const len2 = dx * dx + dz * dz;
       let t = len2 > 0 ? ((x - ax) * dx + (z - az) * dz) / len2 : 0;
+      // Koniec odcinka przy portalu tunelu: za płaszczyzną portalu odcinek nie działa.
+      const mask = s[o + 13]!;
+      if (mask !== 0 && ((t < 0 && (mask & 1) !== 0) || (t > 1 && (mask & 2) !== 0))) continue;
       t = t < 0 ? 0 : t > 1 ? 1 : t;
       const px = x - (ax + dx * t);
       const pz = z - (az + dz * t);
       const d = Math.sqrt(px * px + pz * pz);
       const y = s[o + 4]! + (s[o + 5]! - s[o + 4]!) * t;
       const id = s[o + 11]!;
+      // Tunel nie przycina ani nie nasypuje terenu.
+      if (s[o + 12] === 2) continue;
       if (d <= s[o + 8]! + extra) {
         let r = 0;
         while (r < roads && ids[r] !== id) r++;
@@ -212,7 +231,7 @@ export class RoadField {
       }
       const outer = s[o + 7]!;
       // Płyta mostu nie nasypuje terenu (pod nią jest wolna przestrzeń).
-      if (d >= outer || s[o + 12] === 1) continue;
+      if (d >= outer || s[o + 12]! >= 1) continue;
       const inner = s[o + 6]!;
       const w = d <= inner ? 1 : 1 - smoothstep(inner, outer, d);
       // Dla każdej drogi jej najsilniejszy wpływ (pełny porządek: wynik nie zależy od kolejności odcinków).
@@ -319,7 +338,9 @@ export class RoadField {
       y: s[best + 4]! + (s[best + 5]! - s[best + 4]!) * bestT,
       halfWidth: s[best + 8]!,
       barrier: s[best + 10]! === 1,
-      deck: s[best + 12]! === 1,
+      // W tunelu, jak na moście, po obu stronach jezdni są ściany.
+      deck: s[best + 12]! >= 1,
+      tunnel: s[best + 12]! === 2,
     };
   }
 }

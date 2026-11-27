@@ -262,7 +262,9 @@ export class SettlementLayer {
     const sMax = e.length - this.townRadius(e.b.i, e.b.j) - 150;
     /** Zajęte odcinki drogi: [s, promień]. */
     const taken: [number, number][] = [];
-    const free = (s: number, r: number) => s - r > sMin && s + r < sMax && taken.every(([t, tr]) => Math.abs(s - t) > r + tr + 150);
+    // Nie przy tunelu: zabudowa i wjazdy stałyby w górze nad nim.
+    const nearTunnel = (s: number, r: number) => (e.tunnels ?? []).some(([a, b]) => s + r + 120 > a && s - r - 120 < b);
+    const free = (s: number, r: number) => s - r > sMin && s + r < sMax && !nearTunnel(s, r) && taken.every(([t, tr]) => Math.abs(s - t) > r + tr + 150);
     const hw = ROAD_SPECS[e.kind].halfWidth;
 
     // Wsie: przy drogach krajowych i wojewódzkich, liczba zależna od długości.

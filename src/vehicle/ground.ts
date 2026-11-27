@@ -51,6 +51,8 @@ export function worldGround(
     sample(x, z, y) {
       const hit = world.roadAt(x, z, y);
       if (hit && hit.inside >= 0) return { y: hit.y + ROAD_SURFACE_OFFSET, surface: 'asphalt' };
+      // W tunelu (ściany przy krawędzi jezdni) nad głową jest góra, a nie grunt pod kołami.
+      if (hit && hit.tunnel && hit.inside > -3) return { y: hit.y + ROAD_SURFACE_OFFSET, surface: 'asphalt' };
       const h = meshHeightAt(world.heightAt, x, z);
       if (h < WATER_LEVEL - WADE_DEPTH) return { y: WATER_LEVEL - WADE_DEPTH, surface: 'water' };
       return { y: h, surface: 'grass' };

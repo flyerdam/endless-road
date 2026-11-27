@@ -3,7 +3,7 @@ import { emitJunctionSurface, junctionShape } from './junctionGeometry';
 import { emitSidewalks } from './streetFurniture';
 import { MeshBuilder, type MeshData } from './meshBuilder';
 import { BARRIER_HALF, BARRIER_HEIGHT, ROAD_SURFACE_OFFSET } from './roadProfile';
-import { onDeck, ROAD_SPECS, widthFactor, type RoadEdge, type RoadKind } from './roads';
+import { inTunnel, onDeck, ROAD_SPECS, widthFactor, type RoadEdge, type RoadKind } from './roads';
 
 /** Szerokość drogi krajowej względem autostrady (koniec przewężenia). */
 const NARROW = 4.5 / 11.5;
@@ -22,6 +22,16 @@ const BARRIER: Rgb = [186, 183, 175];
 const EMBANKMENT: Rgb = [112, 104, 88];
 const CONCRETE: Rgb = [168, 166, 160];
 const CONCRETE_DARK: Rgb = [128, 127, 124];
+
+/** Tunel: wysokość wnętrza nad jezdnią, zapas ścian poza krawędzią jezdni i portal wokół wlotu (m). */
+const TUNNEL_HEIGHT = 7;
+const TUNNEL_SIDE = 0.6;
+const PORTAL_WIDE = 5;
+const PORTAL_TOP = 5;
+const PORTAL_BELOW = 3;
+const TUNNEL_WALL: Rgb = [118, 116, 110];
+const TUNNEL_CEILING: Rgb = [70, 70, 72];
+const TUNNEL_LAMP: Rgb = [236, 214, 150];
 
 /** Grubość płyty mostu, wysokość barierek i rozstaw filarów (m). */
 const SLAB = 1.3;
@@ -174,7 +184,9 @@ export function buildRoadGeometry(world: World, cx: number, cz: number, lod: num
       const mz = (e.zs[k]! + e.zs[k2]!) / 2;
       if (mx >= x0 && mx < x1 && mz >= z0 && mz < z1 && e.ss[k2]! > trimA && e.ss[k]! < trimB) {
         const mid = (e.ss[k]! + e.ss[k2]!) / 2;
-        const deck = onDeck(e, mid);
+        const tunnel = inTunnel(e, mid);
+        // W tunelu, jak na moście, nie ma ścianek nasypu (jezdnię otacza tunel).
+        const deck = tunnel || onDeck(e, mid);
         // Odcinek przecięty przez koniec jezdni rysujemy tylko do niego (ulica nie wchodzi na drogę, z której odchodzi).
         const span = e.ss[k2]! - e.ss[k]!;
         const s0 = e.ss[k]!;
@@ -186,15 +198,25 @@ export function buildRoadGeometry(world: World, cx: number, cz: number, lod: num
           const t = cutB ? cutB.get(o)! : trimB;
           return span > 0 && t < e.ss[k2]! ? (t - s0) / span : 1;
         };
-        // Koniec autostrady: przekrój zwęża się płynnie do drogi krajowej (bez bariery).
+        // Koniec autostrady zwęża się płynnie do drogi krajowej (bez bariery), a pas wyłączenia łącznicy rośnie od zera.
         const wA = widthFactor(e, e.ss[k]!);
         const wB = widthFactor(e, e.ss[k2]!);
-        if (wA === 1 && wB === 1) emitSegment(mb, e, k, k2, strips, lod, yOff, depth, x0, z0, deck, fa, fb);
-        else if (Math.max(wA, wB) <= NARROW + 1e-9) emitSegment(mb, e, k, k2, lod === 0 ? NEAR_STRIPS.national : FAR_STRIPS.national, lod, yOff, depth, x0, z0, deck, fa, fb, false);
-        else emitSegment(mb, e, k, k2, lod === 0 ? HIGHWAY_TAPER : strips, lod, yOff, depth, x0, z0, deck, fa, fb, false, wA, wB);
-        if (deck) emitDeck(mb, world, e, k, k2, strips, lod, yOff, x0, z0);
+        // Łącznice leżą minimalnie nad jezdnią autostrady, na którą zachodzi pas wyłączenia i włączenia.
+        const y = e.kind === 'ramp' ? yOff + 0.03 : yOff;
+        if (wA === 1 && wB === 1) emitSegment(mb, e, k, k2, strips, lod, y, depth, x0, z0, deck, fa, fb);
+        else if (e.kind !== 'highway') emitSegment(mb, e, k, k2, strips, lod, y, depth, x0, z0, deck, fa, fb, false, wA, wB);
+        else if (Math.max(wA, wB) <= NARROW + 1e-9) emitSegment(mb, e, k, k2, lod === 0 ? NEAR_STRIPS.national : FAR_STRIPS.national, lod, y, depth, x0, z0, deck, fa, fb, false);
+        else emitSegment(mb, e, k, k2, lod === 0 ? HIGHWAY_TAPER : strips, lod, y, depth, x0, z0, deck, fa, fb, false, wA, wB);
+        if (tunnel) {
+          emitTunnel(mb, e, k, k2, strips, yOff, x0, z0);
+          // Portal na końcu tunelu (sąsiedni odcinek jest już na zewnątrz).
+          const kp = Math.max(0, k - step);
+          const kn = Math.min(e.count - 1, k2 + step);
+          if (!inTunnel(e, (e.ss[kp]! + e.ss[k]!) / 2) || k === 0) emitPortal(mb, e, k, strips, yOff, x0, z0);
+          if (!inTunnel(e, (e.ss[k2]! + e.ss[kn]!) / 2) || k2 === e.count - 1) emitPortal(mb, e, k2, strips, yOff, x0, z0);
+        } else if (deck) emitDeck(mb, world, e, k, k2, strips, lod, yOff, x0, z0);
         // Przyczółek: ściana pod końcem płyty, od strony nasypu.
-        if (deck) {
+        if (deck && !tunnel) {
           const isDeck = (s0: number, s1: number) => {
             return onDeck(e, (s0 + s1) / 2);
           };
@@ -316,6 +338,67 @@ function endCuts(e: RoadEdge, atB: boolean, strips: Strip[]): Map<number, number
   }
   byKey.set(key, out);
   return out;
+}
+
+/** Wnętrze tunelu między próbkami k i k2: ściany po obu stronach jezdni, sklepienie i pas lamp. */
+function emitTunnel(mb: MeshBuilder, e: RoadEdge, k: number, k2: number, strips: Strip[], yOff: number, x0: number, z0: number) {
+  const [n1x, n1z] = normalAt(e, k);
+  const [n2x, n2z] = normalAt(e, k2);
+  const ax = e.xs[k]! - x0;
+  const az = e.zs[k]! - z0;
+  const bx = e.xs[k2]! - x0;
+  const bz = e.zs[k2]! - z0;
+  const ay = e.ys[k]! + yOff;
+  const by = e.ys[k2]! + yOff;
+  const lo = strips[0]!.from - TUNNEL_SIDE;
+  const hi = strips[strips.length - 1]!.to + TUNNEL_SIDE;
+  const H = TUNNEL_HEIGHT;
+  const P = (x: number, nx: number, z: number, nz: number, o: number, y: number): [number, number, number] => [x + nx * o, y, z + nz * o];
+  // Chodnik serwisowy między krawędzią jezdni a ścianą (bez szczeliny pod ścianą).
+  mb.color(CONCRETE_DARK);
+  for (const [o0, o1] of [
+    [lo, lo + TUNNEL_SIDE + 0.05],
+    [hi - TUNNEL_SIDE - 0.05, hi],
+  ] as const) {
+    mb.quadUp([P(ax, n1x, az, n1z, o0, ay + 0.15), P(ax, n1x, az, n1z, o1, ay + 0.15), P(bx, n2x, bz, n2z, o1, by + 0.15), P(bx, n2x, bz, n2z, o0, by + 0.15)]);
+  }
+  mb.color(TUNNEL_WALL);
+  for (const o of [lo, hi]) {
+    mb.quad([P(ax, n1x, az, n1z, o, ay - 0.3), P(bx, n2x, bz, n2z, o, by - 0.3), P(bx, n2x, bz, n2z, o, by + H - 1), P(ax, n1x, az, n1z, o, ay + H - 1)]);
+  }
+  // Sklepienie: skosy przy ścianach i płaski strop.
+  mb.color(TUNNEL_CEILING);
+  const inset = 1.5;
+  mb.quad([P(ax, n1x, az, n1z, lo, ay + H - 1), P(bx, n2x, bz, n2z, lo, by + H - 1), P(bx, n2x, bz, n2z, lo + inset, by + H), P(ax, n1x, az, n1z, lo + inset, ay + H)]);
+  mb.quad([P(ax, n1x, az, n1z, hi, ay + H - 1), P(bx, n2x, bz, n2z, hi, by + H - 1), P(bx, n2x, bz, n2z, hi - inset, by + H), P(ax, n1x, az, n1z, hi - inset, ay + H)]);
+  mb.quad([P(ax, n1x, az, n1z, lo + inset, ay + H), P(bx, n2x, bz, n2z, lo + inset, by + H), P(bx, n2x, bz, n2z, hi - inset, by + H), P(ax, n1x, az, n1z, hi - inset, ay + H)]);
+  // Lampy: jasny pas pod stropem co drugi odcinek.
+  if (Math.floor(e.ss[k]! / 10) % 2 === 0) {
+    mb.color(TUNNEL_LAMP);
+    const m = (lo + hi) / 2;
+    mb.quad([P(ax, n1x, az, n1z, m - 0.4, ay + H - 0.05), P(bx, n2x, bz, n2z, m - 0.4, by + H - 0.05), P(bx, n2x, bz, n2z, m + 0.4, by + H - 0.05), P(ax, n1x, az, n1z, m + 0.4, ay + H - 0.05)]);
+  }
+}
+
+/** Portal tunelu w próbce k: betonowa ściana czołowa wokół wlotu (dwa filary i nadproże). */
+function emitPortal(mb: MeshBuilder, e: RoadEdge, k: number, strips: Strip[], yOff: number, x0: number, z0: number) {
+  const [nx, nz] = normalAt(e, k);
+  const x = e.xs[k]! - x0;
+  const z = e.zs[k]! - z0;
+  const y = e.ys[k]! + yOff;
+  const lo = strips[0]!.from - TUNNEL_SIDE;
+  const hi = strips[strips.length - 1]!.to + TUNNEL_SIDE;
+  const H = TUNNEL_HEIGHT;
+  const P = (o: number, h: number): [number, number, number] => [x + nx * o, y + h, z + nz * o];
+  mb.color(CONCRETE);
+  mb.quad([P(lo - PORTAL_WIDE, -PORTAL_BELOW), P(lo, -PORTAL_BELOW), P(lo, H + PORTAL_TOP), P(lo - PORTAL_WIDE, H + PORTAL_TOP)]);
+  mb.quad([P(hi, -PORTAL_BELOW), P(hi + PORTAL_WIDE, -PORTAL_BELOW), P(hi + PORTAL_WIDE, H + PORTAL_TOP), P(hi, H + PORTAL_TOP)]);
+  mb.quad([P(lo, H), P(hi, H), P(hi, H + PORTAL_TOP), P(lo, H + PORTAL_TOP)]);
+  // Gzyms: grubsza belka na górze portalu.
+  mb.color(CONCRETE_DARK);
+  const [tx, tz] = [-nz, nx];
+  const Q = (o: number, h: number, f: number): [number, number, number] => [x + nx * o + tx * f, y + h, z + nz * o + tz * f];
+  mb.quadUp([Q(lo - PORTAL_WIDE, H + PORTAL_TOP, -1), Q(hi + PORTAL_WIDE, H + PORTAL_TOP, -1), Q(hi + PORTAL_WIDE, H + PORTAL_TOP, 1), Q(lo - PORTAL_WIDE, H + PORTAL_TOP, 1)]);
 }
 
 /** Prostopadła do osi w próbce k (w prawo od kierunku a → b), jednostkowa. */

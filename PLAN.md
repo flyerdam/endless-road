@@ -457,6 +457,13 @@ Kolejność: 2.1 i 2.2 (widać od razu na mapie), 2.3, 2.4, 2.5, 2.6, potem 2.7.
 - „Kalafior”: w węźle najwyżej 4 drogi naziemne (nadmiarowe wojewódzkie znikają, gdy drugi koniec ma co najmniej 3 drogi, więc bez ślepych końców), zjazdy do miasta tylko z jednej pary przelotowej, na placu najwyżej 5 wlotów.
 - Zostało: drogi niższej klasy dochodzące do drogi wyższej klasy przed węzłem (skrzyżowanie T w środku odcinka sieci) zamiast znikania nadmiarowej drogi wojewódzkiej.
 
+**Stan (27.11.2026): łącznice, pasy wyłączenia i tunele (generator v9).**
+- Łącznice i zjazdy to gotowe „wzorce” z łuków o stałym promieniu i odcinków prostych (krzywe Dubinsa, `interchangePaths.ts`, bez trygonometrii): skręt w prawo (łuk 160→90 m, szukany coraz dalej od węzła, aż omija obie autostrady), pętla koniczyny (65 m), węzeł trąbkowy (pętla i przejazd mostem współśrodkowo wokół niej), zjazdy do placu i na drogę poprzeczną (55 m). Wcześniej krzywa przez kilka punktów dawała pętelki o promieniu 2–5 m.
+- Pas wyłączenia i włączenia: łącznica zaczyna się przy krawędzi pasa autostrady z zerową szerokością, poszerza na 60 m, biegnie 100 m równolegle jak dodatkowy pas i dopiero odbija (pętle: 50 + 40 m).
+- Każdy kierunek w węźle autostrad: przy czterech autostradach wybieramy podział na dwie pary przelotowe (pełna koniczyna); test sprawdza wszystkie kierunki na 7 seedach.
+- Tunele: gdzie przekop byłby głębszy niż 20 m (na osi i przy krawędziach), portale przy 10 m, co najmniej 100 m, z dala od węzłów (autostrady 900 m, inne 250 m). Teren nad tunelem zostaje, w środku ściany, sklepienie, chodniki i lampy, na końcach portale. Pojazd i kamera trzymają się jezdni w tunelu, zabudowa i ulice omijają tunele.
+- Zostało: ok. 3% ćwiartek bez zjazdu (zjazd przeciąłby inną drogę, a most się nie mieści; lepiej zakończyć go skrzyżowaniem T na tej drodze).
+
 **Gotowe gdy:** co kilkadziesiąt km jest duże miasto z ulicami, osiedlami i strefą przemysłową. Drogi krajowe kluczą w górach. Na autostradzie nie ma żadnego skrzyżowania w poziomie. Każde skrzyżowanie drogi krajowej ma pełną geometrię.
 
 ### Etap 3 — Planowanie trasy

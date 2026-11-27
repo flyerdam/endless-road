@@ -121,6 +121,13 @@ let flyTravelled = 0;
 
 const snapChunk = (v: number) => Math.round(v / CHUNK_SIZE) * CHUNK_SIZE;
 const groundLocal = (x: number, z: number) => world.heightAt(x + origin.x, z + origin.z);
+/** Najniższa wysokość kamery pościgowej: w tunelu jezdnia, a nie góra nad nim. */
+const chaseFloor = (x: number, z: number) => {
+  const hit = world.roadAt(x, z, car.y);
+  return hit && hit.tunnel && hit.inside > -8 ? hit.y : world.heightAt(x, z);
+};
+/** Kamera w tunelu najwyżej tyle nad jezdnią (sklepienie jest na 7 m). */
+const TUNNEL_CAMERA_CEILING = 5.5;
 const discoveries = (): Discovery[] => (save.discoveries[seedText] ??= []);
 
 /** Punkt, wokół którego wczytujemy świat: auto albo latająca kamera. */
@@ -557,7 +564,14 @@ renderer.setAnimationLoop((now: number) => {
   }
 
   model.update(car, origin.x, origin.z, paused ? 0 : dt, braking);
-  if (mode === 'drive') chase.update(paused ? 0.016 : dt, car, origin.x, origin.z, world.heightAt);
+  if (mode === 'drive') {
+    chase.update(paused ? 0.016 : dt, car, origin.x, origin.z, chaseFloor);
+    // W tunelu kamera zostaje pod sklepieniem.
+    const cx = camera.position.x + origin.x;
+    const cz = camera.position.z + origin.z;
+    const hit = world.roadAt(cx, cz, car.y);
+    if (hit && hit.tunnel && hit.inside > -8) camera.position.y = Math.min(camera.position.y, hit.y + TUNNEL_CAMERA_CEILING);
+  }
 
   const p = focus();
   streamer.update(p.x, p.z, p.fx, p.fz);

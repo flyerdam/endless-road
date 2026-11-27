@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { seedFromString } from '../src/core/hash';
 import { chunkHeightFn, CHUNK_SIZE, meshHeightAt } from '../src/world/chunkGeometry';
-import { onDeck, samplePoint, type RoadEdge } from '../src/world/roads';
+import { inTunnel, onDeck, samplePoint, type RoadEdge } from '../src/world/roads';
 import { createWorld, type World } from '../src/world/world';
 
 /** Przecięcia osi dwóch dróg: miejsca s na obu i wysokości jezdni. */
@@ -91,7 +91,10 @@ for (const name of ['podlasie-8094', 'polska']) {
         for (const e of edges) {
           for (let k = 0; k < e.count; k += 4) {
             const s = e.ss[k]!;
-            if (s < e.trimA + 2 || s > e.trimB - 2 || onDeck(e, s)) continue;
+            if (s < e.trimA + 2 || s > e.trimB - 2 || onDeck(e, s) || inTunnel(e, s)) continue;
+            // Przy portalu tunelu rzadsza siatka dalekich LOD przechodzi w górę na długości dwóch oczek.
+            const cell = 256 / [64, 32, 16][lod]!;
+            if (lod > 0 && (e.tunnels ?? []).some(([a, b]) => s > a - 2 * cell && s < b + 2 * cell)) continue;
             const x = e.xs[k]!;
             const z = e.zs[k]!;
             const h = meshHeightAt(chunkHeightFn(w, Math.floor(x / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE), lod), x, z, lod);
