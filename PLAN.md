@@ -413,6 +413,15 @@ Kolejność: 2.1 i 2.2 (widać od razu na mapie), 2.3, 2.4, 2.5, 2.6, potem 2.7.
 - Prawdziwych serpentyn (zawracanie o 180°) jeszcze nie ma: pod stromą górę droga idzie zakosami w poprzek korytarza, a resztę różnicy pokonuje przekopem.
 - Koszt: budowa drogi trwa ok. 3–4 ms; symulacja przejazdu 40 km dała 4 klatki powyżej 16 ms (najdłuższa 51 ms). Do poprawy przy okazji 2.8 (budowa kształtu dróg w mniejszych kawałkach albo w workerze).
 
+**Stan (27.11.2026): 2.4 gotowe (generator v4).**
+- Jeden generator ulic (`streetPlan.ts`) dla dużego miasta, miasta, miasteczka i wsi w węźle. Siatka jest zorientowana wzdłuż głównej drogi przez miejscowość. Kwartały mają ok. 85 m w centrum i do 200 m na obrzeżach, a węzły siatki są przesunięte tym mocniej, im dalej od centrum. Kształt wyznacza szum, woda i stromizny (do ok. 20%).
+- Ulice przecinające drogi krajowe i wojewódzkie kończą się na nich skrzyżowaniami T. Przy autostradzie ulic nie ma. Wyloty z placu w centrum łączą sektory rozcięte drogami. Odpada wszystko, co nie łączy się z siecią (test).
+- Wysokości węzłów siatki są wspólne, więc na skrzyżowaniach jezdnie leżą równo. Nachylenie ulic jest ograniczone wyrównaniem węzłów i przekopami.
+- Rynek to kwartał najbliżej centrum z czterema ulicami, z ratuszem i bez zwykłej zabudowy.
+- Strefy zabudowy: w centrum kamienice (nowy typ budynku) i sklepy w pierzei, dalej bloki, sklepy i domy, na obrzeżach domy. W dużych miastach i miastach są sektory przemysłowe (hale, kominy, silosy) w stronę wybranych wylotów. Duże miasto ma do 3 kościołów, miasto 2.
+- Duże miasto ma ok. 35 km ulic i ok. 1200–1500 budynków. Plan liczy się w ok. 60 ms, budynki w ok. 170 ms. Chunk w mieście liczy się w ok. 15 ms (latarnie są teraz zapamiętywane per osada). Pierwszy chunk dużego miasta w wątku trwa ok. 1,2 s.
+- Zostało na później: rynek jest trawiasty (bez nawierzchni), nie ma obwodnicy. Wsie przy drogach (poza węzłami) zostały ulicówkami z kilkoma bocznymi uliczkami. Kliny między dwiema autostradami w centrum dużego miasta są puste, bo nie ma do nich dojazdu bez skrzyżowania z autostradą (2.6).
+
 **Gotowe gdy:** co kilkadziesiąt km jest duże miasto z ulicami, osiedlami i strefą przemysłową. Drogi krajowe kluczą w górach. Na autostradzie nie ma żadnego skrzyżowania w poziomie. Każde skrzyżowanie drogi krajowej ma pełną geometrię.
 
 ### Etap 3 — Planowanie trasy

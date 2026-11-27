@@ -13,7 +13,7 @@ import type { World } from './world';
  * zapalić je bez prawdziwych świateł.
  */
 
-export type BuildingType = 'house' | 'shop' | 'block' | 'church' | 'hall' | 'barn' | 'silo' | 'chimney';
+export type BuildingType = 'house' | 'tenement' | 'shop' | 'block' | 'church' | 'hall' | 'barn' | 'silo' | 'chimney';
 
 export interface Building {
   type: BuildingType;
@@ -55,6 +55,16 @@ const ROOFS: Rgb[] = [
   [102, 56, 46],
   [62, 66, 72],
 ];
+/** Kamienice: pastelowe elewacje śródmieścia. */
+const TENEMENT_WALLS: Rgb[] = [
+  [232, 206, 160],
+  [214, 186, 168],
+  [196, 208, 190],
+  [236, 222, 196],
+  [210, 196, 214],
+  [224, 176, 140],
+  [200, 214, 222],
+];
 const BLOCK_WALLS: Rgb[] = [
   [226, 226, 220],
   [212, 216, 226],
@@ -78,60 +88,157 @@ interface Ctx {
   world: World;
   rng: Rng;
   placed: Building[];
+  /** Indeks przestrzenny postawionych budynków (komórki GRID m). */
+  grid: Map<string, Building[]>;
+  /** Rynek osady (bez zwykłej zabudowy). */
+  square: [number, number][] | null;
+}
+
+const GRID = 32;
+
+/** Strefa zabudowy w miejscu (x, z) osady. */
+type Zone = 'core' | 'mid' | 'outer' | 'industry' | 'rural';
+
+function zoneOf(s: Settlement, x: number, z: number): Zone {
+  if (s.tier === null || s.tier === 'village') return 'rural';
+  const dx = x - s.x;
+  const dz = z - s.z;
+  const dist = Math.sqrt(dx * dx + dz * dz);
+  const d = dist / s.radius;
+  if (d > 0.45 && dist > 0) {
+    for (const [ix, iz] of s.industry) if ((dx * ix + dz * iz) / dist > 0.8) return 'industry';
+  }
+  const core = s.tier === 'metro' ? 0.25 : s.tier === 'city' ? 0.22 : 0.18;
+  const mid = s.tier === 'metro' ? 0.6 : s.tier === 'city' ? 0.5 : 0.35;
+  return d < core ? 'core' : d < mid ? 'mid' : 'outer';
+}
+
+/** Ile kościołów może mieć osada. */
+function churchLimit(s: Settlement): number {
+  return s.tier === 'metro' ? 3 : s.tier === 'city' ? 2 : 1;
 }
 
 /** Budynki osady: wzdłuż jej dróg, a dla zakładów i gospodarstw na działce. */
 export function settlementBuildings(world: World, s: Settlement): Building[] {
-  const ctx: Ctx = { world, rng: new Rng(s.seed ^ 0x6b1d), placed: [] };
+  const ctx: Ctx = { world, rng: new Rng(s.seed ^ 0x6b1d), placed: [], grid: new Map(), square: s.square };
   if (s.kind === 'factory' && s.lot) placeFactory(ctx, s.lot);
   else if (s.kind === 'farm' && s.lot) placeFarm(ctx, s.lot);
   else {
-    let church = false;
+    if (s.square) placeSquare(ctx, s.square);
+    let churches = churchLimit(s);
     for (const f of s.frontages) {
-      for (const side of [1, -1]) church = placeAlong(ctx, s, f, side, church);
+      for (const side of [1, -1]) churches = placeAlong(ctx, s, f, side, churches);
     }
   }
   return ctx.placed;
 }
 
-function placeAlong(ctx: Ctx, s: Settlement, f: Frontage, side: number, hasChurch: boolean): boolean {
+/** Ratusz pośrodku rynku. */
+function placeSquare(ctx: Ctx, sq: [number, number][]): void {
+  let cx = 0;
+  let cz = 0;
+  for (const [x, z] of sq) {
+    cx += x / sq.length;
+    cz += z / sq.length;
+  }
+  const ex = sq[1]![0] - sq[0]![0];
+  const ez = sq[1]![1] - sq[0]![1];
+  const len = Math.sqrt(ex * ex + ez * ez) || 1;
+  const ux = ex / len;
+  const uz = ez / len;
+  const b = makeBuilding('shop', ctx.rng);
+  b.w = 18;
+  b.d = 12;
+  b.storeys = 2;
+  b.walls = b.storeys * STOREY + 0.3;
+  b.wall = [232, 214, 178];
+  const saved = ctx.square;
+  ctx.square = null;
+  tryPlace(ctx, b, cx, cz, ux, uz, -uz, ux);
+  ctx.square = saved;
+}
+
+function insideQuad(q: [number, number][], x: number, z: number): boolean {
+  let sign = 0;
+  for (let k = 0; k < q.length; k++) {
+    const [ax, az] = q[k]!;
+    const [bx, bz] = q[(k + 1) % q.length]!;
+    const c = (bx - ax) * (z - az) - (bz - az) * (x - ax);
+    if (c === 0) continue;
+    if (sign === 0) sign = c > 0 ? 1 : -1;
+    else if ((c > 0 ? 1 : -1) !== sign) return false;
+  }
+  return true;
+}
+
+/** Typ, odstęp od drogi i przerwa za budynkiem dla strefy (null = luka w zabudowie). */
+function pick(zone: Zone, s: Settlement, rng: Rng, churchOk: boolean): { type: BuildingType; setback: number; gap: number } | null {
+  const roll = rng.float();
+  const big = s.tier === 'metro' || s.tier === 'city';
+  switch (zone) {
+    case 'core':
+      if (churchOk && roll < 0.05) return { type: 'church', setback: rng.range(6, 12), gap: rng.range(6, 14) };
+      // Kamienice i sklepy stoją w pierzei, za chodnikiem (ok. 3 m).
+      if (roll < 0.62) return { type: 'tenement', setback: rng.range(3, 3.8), gap: rng.range(0, 1.5) };
+      if (roll < 0.92) return { type: 'shop', setback: rng.range(3, 4.5), gap: rng.range(0.5, 3) };
+      return big ? { type: 'block', setback: rng.range(6, 10), gap: rng.range(4, 10) } : { type: 'tenement', setback: 3.5, gap: 1 };
+    case 'mid':
+      if (churchOk && roll < 0.03) return { type: 'church', setback: rng.range(8, 14), gap: rng.range(8, 16) };
+      if (big ? roll < 0.5 : roll < 0.15) return { type: 'block', setback: rng.range(8, 12), gap: rng.range(5, 12) };
+      if (roll < 0.62) return { type: 'shop', setback: rng.range(3.5, 6), gap: rng.range(1.5, 4) };
+      if (roll < 0.7) return { type: 'tenement', setback: rng.range(3, 5), gap: rng.range(0.5, 3) };
+      return roll < 0.96 ? { type: 'house', setback: rng.range(4, 8), gap: rng.range(3, 8) } : null;
+    case 'outer':
+      if (roll < 0.12) return null;
+      if (roll < 0.16) return { type: 'shop', setback: rng.range(3.5, 6), gap: rng.range(4, 10) };
+      return { type: 'house', setback: rng.range(4, 9), gap: rng.range(3, 10) };
+    case 'industry':
+      if (roll < 0.6) return { type: 'hall', setback: rng.range(10, 18), gap: rng.range(10, 24) };
+      if (roll < 0.68) return { type: 'chimney', setback: rng.range(14, 24), gap: rng.range(6, 14) };
+      if (roll < 0.76) return { type: 'silo', setback: rng.range(10, 18), gap: rng.range(4, 10) };
+      return null;
+    case 'rural':
+      if (churchOk && roll < 0.12) return { type: 'church', setback: rng.range(5, 10), gap: rng.range(4, 10) };
+      if (roll < 0.3) return null;
+      return { type: 'house', setback: rng.range(4, 9), gap: rng.range(3, 10) };
+  }
+}
+
+function placeAlong(ctx: Ctx, s: Settlement, f: Frontage, side: number, churches: number): number {
   const { rng } = ctx;
   const hw = ROAD_SPECS[f.edge.kind].halfWidth;
-  const town = s.kind === 'town';
   let sv = f.s0 + rng.range(0, 8);
   while (sv < f.s1) {
     const p = pointAt(f.edge, sv);
-    const dist = Math.sqrt((p.x - s.x) * (p.x - s.x) + (p.z - s.z) * (p.z - s.z));
-    const central = town && dist < s.radius * 0.4;
-    const roll = rng.float();
-    let type: BuildingType = 'house';
-    if (!hasChurch && (central || !town) && roll < (town ? 0.25 : 0.12)) type = 'church';
-    else if (central && s.radius > 360 && roll < 0.45) type = 'block';
-    else if (central && roll < 0.65) type = 'shop';
-
-    if (type === 'house' && rng.chance(town ? 0.12 : 0.28)) {
+    const zone = zoneOf(s, p.x, p.z);
+    const choice = pick(zone, s, rng, churches > 0);
+    if (!choice) {
       sv += rng.range(8, 22);
       continue;
     }
+    const { type, setback, gap } = choice;
     const b = makeBuilding(type, rng);
+    if (type === 'tenement' && s.tier === 'metro') {
+      b.storeys += 1;
+      b.walls = b.storeys * STOREY + 0.3;
+    }
     const q = pointAt(f.edge, Math.min(f.s1, sv + b.w / 2));
     // Prawa normalna osi to (−tz, tx).
     const vx = -q.tz * side;
     const vz = q.tx * side;
-    const setback = type === 'block' ? rng.range(8, 14) : rng.range(4, 9);
     const off = hw + setback + b.d / 2;
     if (tryPlace(ctx, b, q.x + vx * off, q.z + vz * off, q.tx, q.tz, vx, vz)) {
-      if (type === 'church') hasChurch = true;
+      if (type === 'church') churches--;
       // We wsi za domem często stoi stodoła.
-      if (type === 'house' && !town && rng.chance(0.3)) {
+      if (type === 'house' && zone === 'rural' && rng.chance(0.3)) {
         const barn = makeBuilding('barn', rng);
         const off2 = off + b.d / 2 + 6 + barn.d / 2;
         tryPlace(ctx, barn, q.x + vx * off2, q.z + vz * off2, q.tx, q.tz, vx, vz);
       }
     }
-    sv += b.w + rng.range(3, 10);
+    sv += b.w + gap;
   }
-  return hasChurch;
+  return churches;
 }
 
 function makeBuilding(type: BuildingType, rng: Rng): Building {
@@ -159,6 +266,13 @@ function makeBuilding(type: BuildingType, rng: Rng): Building {
       b.d = rng.range(7, 10);
       b.storeys = rng.chance(0.4) ? 2 : 1;
       b.roof = rng.range(2.5, 3.6);
+      break;
+    case 'tenement':
+      b.w = rng.range(11, 17);
+      b.d = rng.range(11, 14);
+      b.storeys = rng.int(3, 4);
+      b.roof = rng.range(2.4, 3.4);
+      b.wall = rng.pick(TENEMENT_WALLS);
       break;
     case 'shop':
       b.w = rng.range(10, 16);
@@ -239,15 +353,28 @@ function tryPlace(ctx: Ctx, b: Building, x: number, z: number, ux: number, uz: n
     hi = Math.max(hi, h);
   }
   if (lo < WATER_LEVEL + 0.6 || hi - lo > 4) return false;
+  if (ctx.square && insideQuad(ctx.square, x, z)) return false;
   const r = 0.5 * Math.sqrt(b.w * b.w + b.d * b.d);
-  for (const q of placed) {
-    const rq = 0.5 * Math.sqrt(q.w * q.w + q.d * q.d);
-    const dx = q.x - x;
-    const dz = q.z - z;
-    if (dx * dx + dz * dz < (r + rq) * (r + rq) * 0.8) return false;
+  // Sąsiedzi z indeksu: największy budynek (hala) ma pół przekątnej ok. 35 m.
+  const reach = Math.ceil((r + 35) / GRID);
+  const gx = Math.floor(x / GRID);
+  const gz = Math.floor(z / GRID);
+  for (let cz = gz - reach; cz <= gz + reach; cz++) {
+    for (let cx = gx - reach; cx <= gx + reach; cx++) {
+      for (const q of ctx.grid.get(`${cx},${cz}`) ?? []) {
+        const rq = 0.5 * Math.sqrt(q.w * q.w + q.d * q.d);
+        const dx = q.x - x;
+        const dz = q.z - z;
+        if (dx * dx + dz * dz < (r + rq) * (r + rq) * 0.8) return false;
+      }
+    }
   }
   Object.assign(b, { x, z, ux, uz, vx, vz, base: lo - 3, floor: hi + 0.15 });
   placed.push(b);
+  const key = `${gx},${gz}`;
+  const cell = ctx.grid.get(key);
+  if (cell) cell.push(b);
+  else ctx.grid.set(key, [b]);
   return true;
 }
 
@@ -377,16 +504,18 @@ export function emitBuilding(mb: MeshBuilder, b: Building, ox: number, oz: numbe
 
   switch (b.type) {
     case 'house':
+    case 'tenement':
     case 'barn':
     case 'hall': {
       mb.color(b.wall);
       box(-hw, hw, -hd, hd, b.base, top, false);
       gable(-hw, hw, -hd, hd, top, b.roof, true, b.wall);
       if (detail) {
-        if (b.type === 'house') windows(-hw, hw, -hd, hd, b.floor, b.storeys, 3, true);
+        const homely = b.type === 'house' || b.type === 'tenement';
+        if (homely) windows(-hw, hw, -hd, hd, b.floor, b.storeys, b.type === 'tenement' ? 2.6 : 3, true);
         mb.color(DOOR);
-        const dw = b.type === 'house' ? 0.55 : b.type === 'barn' ? 2 : 3;
-        const dh = b.type === 'house' ? 2.1 : 3.6;
+        const dw = homely ? 0.55 : b.type === 'barn' ? 2 : 3;
+        const dh = homely ? 2.1 : 3.6;
         mb.quad([P(-dw, -hd - 0.06, b.floor), P(dw, -hd - 0.06, b.floor), P(dw, -hd - 0.06, b.floor + dh), P(-dw, -hd - 0.06, b.floor + dh)]);
         if (b.type === 'hall') {
           mb.color(WINDOW).glow(true);
@@ -482,7 +611,19 @@ export interface Lamp {
 }
 
 /** Latarnie co ~32 m wzdłuż dróg miasteczek i wsi, na przemian po obu stronach. */
+/** Latarnie liczone raz na osadę (chunki miasta pytają o nie wielokrotnie). */
+const lampCache = new WeakMap<Settlement, Lamp[]>();
+
 export function settlementLamps(world: World, s: Settlement): Lamp[] {
+  let lamps = lampCache.get(s);
+  if (!lamps) {
+    lamps = computeLamps(world, s);
+    lampCache.set(s, lamps);
+  }
+  return lamps;
+}
+
+function computeLamps(world: World, s: Settlement): Lamp[] {
   if (s.kind !== 'town' && s.kind !== 'village') return [];
   const out: Lamp[] = [];
   const buildings = world.buildingsOf(s);

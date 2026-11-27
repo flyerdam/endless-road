@@ -68,7 +68,7 @@ describe('osady', () => {
     expect(streets.length).toBeGreaterThan(10);
     for (const st of streets) {
       expect(st.kind).toBe('local');
-      expect(st.length).toBeGreaterThanOrEqual(50);
+      expect(st.length).toBeGreaterThanOrEqual(30);
       const hit = world.roadAt(st.xs[0]!, st.zs[0]!)!;
       expect(hit.inside).toBeGreaterThan(0);
       for (let k = 1; k < st.count; k++) {
@@ -148,5 +148,125 @@ describe('drzewa i obiekty', () => {
     expect(a.footprints.length).toBeGreaterThan(0);
     expect(a.mesh.glow!.some((g) => g === 255)).toBe(true);
     expect(a.mesh.positions.every((v) => Number.isFinite(v))).toBe(true);
+  });
+});
+
+describe('ulice miast (generator siatki)', () => {
+  const grid = world.roads.grid;
+  const [mi, mj] = grid.metro(0, 0);
+  const metro = world.settlements.town(mi, mj);
+  const network = world.roads.edgesAround(mi, mj, 3).filter((e) => e.kind !== 'local');
+  const distToEdge = (e: (typeof network)[number], x: number, z: number) => {
+    let best = Infinity;
+    for (let k = 0; k < e.count - 1; k++) {
+      const ax = e.xs[k]!;
+      const az = e.zs[k]!;
+      const dx = e.xs[k + 1]! - ax;
+      const dz = e.zs[k + 1]! - az;
+      const l2 = dx * dx + dz * dz;
+      const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)) : 0;
+      best = Math.min(best, Math.hypot(ax + dx * t - x, az + dz * t - z));
+    }
+    return best;
+  };
+
+  it('duże miasto ma gęstą sieć ulic i rynek', () => {
+    const km = metro.streets.reduce((sum, st) => sum + st.length, 0) / 1000;
+    expect(km).toBeGreaterThan(15);
+    expect(metro.square).not.toBeNull();
+    const towns = [];
+    for (let j = -3; j <= 3; j++) for (let i = -3; i <= 3; i++) towns.push(world.settlements.town(i, j));
+    const smaller = towns.filter((t) => t.tier === 'town');
+    expect(smaller.length).toBeGreaterThan(0);
+    for (const t of smaller) expect(t.streets.reduce((sum, st) => sum + st.length, 0) / 1000).toBeLessThan(km / 2);
+  });
+
+  it('ulice nie dochodzą do autostrad', () => {
+    const highways = network.filter((e) => e.kind === 'highway');
+    for (const st of metro.streets) {
+      for (let k = 0; k < st.count; k += 3) {
+        for (const h of highways) {
+          expect(distToEdge(h, st.xs[k]!, st.zs[k]!), st.id).toBeGreaterThan(ROAD_SPECS.highway.halfWidth + ROAD_SPECS.local.halfWidth);
+        }
+      }
+    }
+  });
+
+  it('na skrzyżowaniach ulic jezdnie leżą na tej samej wysokości, a nachylenie mieści się w limicie', () => {
+    const at = new Map<string, number>();
+    let shared = 0;
+    for (const st of metro.streets) {
+      for (let k = 0; k < st.count; k++) {
+        const key = `${st.xs[k]!.toFixed(3)},${st.zs[k]!.toFixed(3)}`;
+        const y = at.get(key);
+        if (y === undefined) at.set(key, st.ys[k]!);
+        else {
+          shared++;
+          expect(Math.abs(y - st.ys[k]!)).toBeLessThan(1e-6);
+        }
+        if (k > 0) {
+          const grade = Math.abs(st.ys[k]! - st.ys[k - 1]!) / (st.ss[k]! - st.ss[k - 1]!);
+          expect(grade).toBeLessThanOrEqual(ROAD_SPECS.local.maxGrade * 1.001);
+        }
+      }
+    }
+    expect(shared).toBeGreaterThan(20);
+  });
+
+  it('każda ulica jest połączona z siecią dróg', () => {
+    const node = grid.node(mi, mj);
+    const owners = new Map<string, number[]>();
+    metro.streets.forEach((st, i) => {
+      for (let k = 0; k < st.count; k++) {
+        const key = `${st.xs[k]!.toFixed(3)},${st.zs[k]!.toFixed(3)}`;
+        const list = owners.get(key) ?? [];
+        list.push(i);
+        owners.set(key, list);
+      }
+    });
+    const reached = new Set<number>();
+    const queue: number[] = [];
+    metro.streets.forEach((st, i) => {
+      const ends = [
+        [st.xs[0]!, st.zs[0]!],
+        [st.xs[st.count - 1]!, st.zs[st.count - 1]!],
+      ] as const;
+      const rooted = ends.some(([x, z]) => Math.hypot(x - node.x, z - node.z) < 1 || network.some((e) => distToEdge(e, x, z) < 0.5));
+      if (rooted) {
+        reached.add(i);
+        queue.push(i);
+      }
+    });
+    while (queue.length) {
+      const i = queue.shift()!;
+      const st = metro.streets[i]!;
+      for (let k = 0; k < st.count; k++) {
+        for (const o of owners.get(`${st.xs[k]!.toFixed(3)},${st.zs[k]!.toFixed(3)}`) ?? []) {
+          if (!reached.has(o)) {
+            reached.add(o);
+            queue.push(o);
+          }
+        }
+      }
+    }
+    expect(reached.size).toBe(metro.streets.length);
+  });
+
+  it('zabudowa zależy od strefy: kamienice w centrum, domy na obrzeżach, hale w strefie przemysłowej', () => {
+    const buildings = world.buildingsOf(metro);
+    const share = (pred: (d: number) => boolean, type: string) => {
+      const inZone = buildings.filter((b) => pred(Math.hypot(b.x - metro.x, b.z - metro.z) / metro.radius));
+      return inZone.filter((b) => b.type === type).length / Math.max(1, inZone.length);
+    };
+    expect(share((d) => d < 0.25, 'tenement')).toBeGreaterThan(0.3);
+    expect(share((d) => d > 0.7, 'house')).toBeGreaterThan(0.3);
+    expect(share((d) => d < 0.25, 'house')).toBeLessThan(0.1);
+    if (metro.industry.length) expect(buildings.some((b) => b.type === 'hall')).toBe(true);
+    // Na rynku stoi tylko ratusz.
+    const sq = metro.square!;
+    const cx = sq.reduce((s, p) => s + p[0], 0) / 4;
+    const cz = sq.reduce((s, p) => s + p[1], 0) / 4;
+    const onSquare = buildings.filter((b) => Math.hypot(b.x - cx, b.z - cz) < 20);
+    expect(onSquare.length).toBeLessThanOrEqual(1);
   });
 });

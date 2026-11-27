@@ -30,7 +30,7 @@ if (!Number.isFinite(cx) || !Number.isFinite(cz)) {
 /** Szerokość widoku w metrach. */
 let span = Number(params.get('km') ?? 80) * 1000;
 
-const COLORS = { highway: '#c8402b', national: '#e09a20', regional: '#6d6d6d', local: '#a0a0a0' } as const;
+const COLORS = { highway: '#c8402b', national: '#e09a20', regional: '#6d6d6d', local: '#8f8f8f' } as const;
 const TIER_STYLE = {
   metro: { r: 1300, fill: '#1d1d1d' },
   city: { r: 650, fill: '#4a4a4a' },
@@ -126,7 +126,20 @@ function draw(): void {
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   if (showStreets) {
-    for (const t of towns) for (const st of world.settlements.town(t.i, t.j).streets) stroke(st, Math.max(1, 8 * scale), COLORS.local);
+    for (const t of towns) {
+      const town = world.settlements.town(t.i, t.j);
+      for (const st of town.streets) stroke(st, Math.max(1.5, 7 * scale) * dpr, COLORS.local);
+      if (town.square) {
+        ctx.fillStyle = 'rgba(190, 150, 90, 0.6)';
+        ctx.beginPath();
+        town.square.forEach(([x, z], k) => (k ? ctx.lineTo(toX(x), toY(z)) : ctx.moveTo(toX(x), toY(z))));
+        ctx.fill();
+      }
+      if (span <= 8000) {
+        ctx.fillStyle = '#9a5a44';
+        for (const b of world.buildingsOf(town)) ctx.fillRect(toX(b.x) - 1.5 * dpr, toY(b.z) - 1.5 * dpr, 3 * dpr, 3 * dpr);
+      }
+    }
     for (const e of edges) for (const s of world.settlements.onEdge(e)) for (const st of s.streets) stroke(st, Math.max(1, 8 * scale), COLORS.local);
   }
   const width = { highway: Math.max(3, 26 * scale), national: Math.max(2, 12 * scale), regional: Math.max(1.2, 8 * scale) };
@@ -139,12 +152,21 @@ function draw(): void {
     const n = grid.node(t.i, t.j);
     const st = TIER_STYLE[t.tier];
     const r = Math.max(t.tier === 'metro' ? 6 : t.tier === 'city' ? 4 : 2, st.r * scale);
-    ctx.fillStyle = st.fill;
-    ctx.globalAlpha = 0.85;
     ctx.beginPath();
     ctx.arc(toX(n.x), toY(n.z), r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.globalAlpha = 1;
+    if (showStreets) {
+      // Z bliska: tylko obrys, żeby widać było ulice.
+      ctx.strokeStyle = st.fill;
+      ctx.lineWidth = 1.5 * dpr;
+      ctx.setLineDash([6 * dpr, 6 * dpr]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    } else {
+      ctx.fillStyle = st.fill;
+      ctx.globalAlpha = 0.85;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
     if (t.tier === 'metro' || t.tier === 'city' || span <= 40000) {
       ctx.font = `${t.tier === 'metro' ? 'bold ' : ''}${(t.tier === 'metro' ? 15 : 12) * dpr}px system-ui`;
       ctx.fillStyle = '#111';

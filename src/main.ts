@@ -495,7 +495,7 @@ if (new URLSearchParams(window.location.search).get('check') === 'determinism') 
   const urlVersion = params.get('v');
   if (urlSeed !== null && urlVersion !== null && urlVersion !== String(GENERATOR_VERSION)) {
     menu.say(`Link pochodzi z innej wersji świata (v${urlVersion}). Ten sam seed wygląda teraz inaczej; startujesz z najbliższej drogi.`, 12000);
-  } else if (urlSeed === null && loaded.worldChanged && returning) {
+  } else if (urlSeed === null && loaded.worldChanged && returning && params.get('check') !== 'determinism') {
     menu.say('Świat dostał nową wersję generatora. Jedziesz dalej od najbliższej drogi; dawne odkrycia zostały w dzienniku.', 12000);
   }
 }

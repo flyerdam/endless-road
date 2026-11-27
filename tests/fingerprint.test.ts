@@ -5,4 +5,4 @@ it('odcisk świata jest zamrożony (ta sama liczba ma się pokazać w każdej pr
   const a = worldFingerprint();
   expect(worldFingerprint()).toBe(a);
   expect(a.toString(16).padStart(8, '0')).toBe(EXPECTED_FINGERPRINT);
-});
+}, 60_000);

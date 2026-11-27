@@ -115,6 +115,7 @@ export class MapView {
     for (const st of near.flatMap((x) => x.streets)) {
       ctx.beginPath();
       ctx.moveTo(toX(st.xs[0]!), toY(st.zs[0]!));
+      for (let k = 6; k < st.count; k += 6) ctx.lineTo(toX(st.xs[k]!), toY(st.zs[k]!));
       ctx.lineTo(toX(st.xs[st.count - 1]!), toY(st.zs[st.count - 1]!));
       ctx.stroke();
     }

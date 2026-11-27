@@ -1,10 +1,13 @@
 import { BoundedCache } from '../core/cache';
 import { hashN, subSeed, toUnitFloat } from '../core/hash';
+import { createFbm2D, type Noise2D } from '../core/noise';
 import { Rng } from '../core/prng';
 import { factoryName, placeName } from './names';
 import { REGION_SIZE } from './constants';
 import { MIN_ROAD_Y, type RegionNode, type SettlementTier } from './regions';
 import { clampGrade, ROAD_SPECS, sampleHermite, smooth, type RoadEdge, type RoadNetwork } from './roads';
+import { JUNCTION_TRIM } from './roadProfile';
+import { planStreets } from './streetPlan';
 import { WATER_LEVEL, type Terrain } from './terrain';
 
 /**
@@ -39,6 +42,10 @@ export interface Settlement {
   streets: RoadEdge[];
   /** Zakład: środek działki i kierunek „w głąb” działki. Gospodarstwo: miejsce zabudowań. */
   lot: { x: number; z: number; ux: number; uz: number } | null;
+  /** Rynek (cztery narożniki kwartału bez zwykłej zabudowy) albo null. */
+  square: [number, number][] | null;
+  /** Kierunki (jednostkowe) od centrum do stref przemysłowych na obrzeżach. */
+  industry: [number, number][];
   /** Obszar, w którym mogą stać budynki tej osady. */
   minX: number;
   maxX: number;
@@ -89,20 +96,13 @@ const TIER_RADIUS: Record<SettlementTier, [number, number]> = {
   village: [110, 200],
 };
 
-/** Liczba głównych ulic miejscowości w węźle (od–do). */
-const TIER_STREETS: Record<SettlementTier, [number, number]> = {
-  metro: [16, 22],
-  city: [8, 11],
-  town: [2, 5],
-  village: [0, 2],
-};
-
 /** Odstęp ulicy od innych dróg (poza drogą, z której wychodzi), m poza ich krawędzią. */
 const STREET_CLEARANCE = 14;
 const MIN_STREET = 50;
 
 export class SettlementLayer {
   private readonly seed: number;
+  private readonly shape: Noise2D;
   private readonly towns = new BoundedCache<string, Settlement>(128);
   private readonly edgeSettlements = new BoundedCache<string, Settlement[]>(512);
   private readonly windows = new BoundedCache<string, Settlement[]>(32);
@@ -113,6 +113,7 @@ export class SettlementLayer {
     private readonly roads: RoadNetwork,
   ) {
     this.seed = subSeed(terrain.seed, 'settlements');
+    this.shape = createFbm2D(subSeed(terrain.seed, 'settlements.shape'), { octaves: 2, frequency: 1 / 650 });
   }
 
   /** Promień miejscowości w węźle (i, j): tani, bez budowania ulic. */
@@ -160,8 +161,6 @@ export class SettlementLayer {
     const rng = new Rng(seed);
     const id = `t${i},${j}`;
     const edges = this.roads.edgesOfNode(i, j);
-    const jr = this.roads.junctionRadius(i, j);
-    const avoid = this.roads.edgesAround(i, j);
 
     // Wzdłuż autostrady nie stoją domy i nie odchodzą od niej ulice.
     const hosts = edges.filter((e) => e.kind !== 'highway');
@@ -173,47 +172,51 @@ export class SettlementLayer {
       else frontages.push({ edge: e, s0: e.length - reach, s1: e.trimB - 14 });
     }
 
-    const streets: RoadEdge[] = [];
-    const [cLo, cHi] = TIER_STREETS[tier];
-    const count = hosts.length ? rng.int(cLo, cHi) : 0;
-    for (let t = 0; t < count; t++) {
-      const e = rng.pick(hosts);
+    // Oś siatki ulic: wzdłuż najważniejszej drogi przez miejscowość (bez autostrad).
+    const rank = { national: 0, regional: 1, highway: 2, local: 3 } as const;
+    const main = [...edges].sort((p, q) => rank[p.kind] - rank[q.kind] || (p.id < q.id ? -1 : 1))[0];
+    let ux = 1;
+    let uz = 0;
+    if (main) {
+      const fromA = main.a.i === i && main.a.j === j;
+      const far = pointAt(main, fromA ? Math.min(main.length, 150) : Math.max(0, main.length - 150));
+      const dx = far.x - node.x;
+      const dz = far.z - node.z;
+      const len = Math.sqrt(dx * dx + dz * dz) || 1;
+      ux = dx / len;
+      uz = dz / len;
+    }
+    const reach = radius * 1.4 + 300;
+    const plan = planStreets({
+      id,
+      seed,
+      x: node.x,
+      z: node.z,
+      radius,
+      tier,
+      ux,
+      uz,
+      roads: this.edgesNear(node.x - reach, node.z - reach, node.x + reach, node.z + reach),
+      terrain: this.terrain,
+      shape: this.shape,
+      plaza: { y: node.y, radius: this.roads.junctionRadius(i, j) * JUNCTION_TRIM },
+    });
+    const streets = plan.streets;
+    for (const st of streets) frontages.push({ edge: st, s0: st.trimA + 7, s1: st.trimB - 7 });
+
+    // Strefy przemysłowe: wycinki obrzeży w stronę wybranych wylotów.
+    const industry: [number, number][] = [];
+    const sectors = tier === 'metro' ? 2 : tier === 'city' ? 1 : 0;
+    const exits = [...edges].sort((p, q) => (p.id < q.id ? -1 : 1));
+    for (let k = 0; k < sectors && exits.length; k++) {
+      const e = exits[rng.int(0, exits.length - 1)]!;
       const fromA = e.a.i === i && e.a.j === j;
-      const far = Math.max(jr + 45, Math.min(radius * 0.8, e.length * 0.4));
-      const d = rng.range(jr + 40, far);
-      const street = this.buildStreet(
-        `${id}/s${t}`,
-        e,
-        fromA ? d : e.length - d,
-        rng.chance(0.5) ? 1 : -1,
-        radius * rng.range(0.45, 0.9),
-        rng.range(-0.25, 0.25),
-        [...avoid, ...streets],
-        rng.nextUint32(),
-      );
-      if (street) streets.push(street);
+      const far = pointAt(e, fromA ? Math.min(e.length, radius) : Math.max(0, e.length - radius));
+      const dx = far.x - node.x;
+      const dz = far.z - node.z;
+      const len = Math.sqrt(dx * dx + dz * dz) || 1;
+      industry.push([dx / len, dz / len]);
     }
-    // W mieście od głównych ulic odchodzą boczne (tymczasowo, do generatora ulic z etapu 2.4).
-    if (tier === 'metro' || tier === 'city') {
-      const main = streets.slice();
-      const side = rng.int(main.length, main.length * (tier === 'metro' ? 3 : 2));
-      for (let t = 0; t < side && main.length; t++) {
-        const host = rng.pick(main);
-        if (host.length < 140) continue;
-        const street = this.buildStreet(
-          `${id}/b${t}`,
-          host,
-          rng.range(70, host.length - 50),
-          rng.chance(0.5) ? 1 : -1,
-          rng.range(120, Math.min(420, radius * 0.5)),
-          rng.range(-0.15, 0.15),
-          [...avoid, ...streets],
-          rng.nextUint32(),
-        );
-        if (street) streets.push(street);
-      }
-    }
-    for (const st of streets) frontages.push({ edge: st, s0: st.trimA + 6, s1: st.length - 4 });
 
     return this.finish({
       id,
@@ -228,7 +231,20 @@ export class SettlementLayer {
       frontages,
       streets,
       lot: null,
+      square: plan.square,
+      industry,
     });
+  }
+
+  /** Drogi sieci, które mogą przechodzić przez prostokąt (suma okien regionów). */
+  private edgesNear(x0: number, z0: number, x1: number, z1: number): RoadEdge[] {
+    const seen = new Map<string, RoadEdge>();
+    for (let J = Math.floor(z0 / REGION_SIZE); J <= Math.floor(z1 / REGION_SIZE); J++) {
+      for (let I = Math.floor(x0 / REGION_SIZE); I <= Math.floor(x1 / REGION_SIZE); I++) {
+        for (const e of this.roads.edgesAround(I, J)) seen.set(e.id, e);
+      }
+    }
+    return [...seen.values()].sort((p, q) => (p.id < q.id ? -1 : 1));
   }
 
   private buildEdgeSettlements(e: RoadEdge): Settlement[] {
@@ -286,6 +302,8 @@ export class SettlementLayer {
             frontages: [{ edge: e, s0: s - r, s1: s + r }, ...streets.map((st) => ({ edge: st, s0: st.trimA + 6, s1: st.length - 4 }))],
             streets,
             lot: null,
+            square: null,
+            industry: [],
           }),
         );
       }
@@ -334,6 +352,8 @@ export class SettlementLayer {
           frontages: [],
           streets: [drive],
           lot: { x: lx, z: lz, ux: end.tx, uz: end.tz },
+          square: null,
+          industry: [],
         }),
       );
     });
@@ -369,6 +389,8 @@ export class SettlementLayer {
             frontages: [],
             streets: [],
             lot: { x, z, ux, uz },
+            square: null,
+            industry: [],
           }),
         );
       }
@@ -585,15 +607,36 @@ export interface PlaceSign {
 /** Tablice wjazdowe miasteczka albo wsi (puste dla zakładów i gospodarstw). */
 export function placeSigns(s: Settlement): PlaceSign[] {
   const out: PlaceSign[] = [];
-  const add = (e: RoadEdge, sv: number, dir: 1 | -1, idx: number) => {
-    const p = pointAt(e, sv);
+  /** Czy w pobliżu punktu przebiega któraś ulica osady (tablica nie może na niej stać). */
+  const onStreet = (x: number, z: number) =>
+    s.streets.some((st) => {
+      if (x < st.minX - 12 || x > st.maxX + 12 || z < st.minZ - 12 || z > st.maxZ + 12) return false;
+      for (let k = 0; k < st.count; k++) {
+        const dx = st.xs[k]! - x;
+        const dz = st.zs[k]! - z;
+        if (dx * dx + dz * dz < 144) return true;
+      }
+      return false;
+    });
+  const add = (e: RoadEdge, sv0: number, dir: 1 | -1, idx: number) => {
     const off = ROAD_SPECS[e.kind].halfWidth + 2.5;
+    // Tablica stoi przed miejscowością: jeśli trafia na wylot ulicy, odsuwamy ją dalej od centrum.
+    let sv = sv0;
+    for (let tries = 0; tries < 12; tries++) {
+      const q = pointAt(e, sv);
+      const px = q.x - q.tz * dir * off;
+      const pz = q.z + q.tx * dir * off;
+      if (!onStreet(px, pz)) break;
+      sv = Math.max(0, Math.min(e.length, sv - dir * 12));
+    }
+    const p = pointAt(e, sv);
     const fx = p.tx * dir;
     const fz = p.tz * dir;
     // Prawa strona kierunku ruchu (fx, fz) to (−fz, fx).
     out.push({ key: `${s.id}#${idx}`, name: s.name, x: p.x - fz * off, z: p.z + fx * off, y: p.y, fx, fz });
   };
-  if (s.kind === 'town') {
+  // Miejscowość w węźle sieci: tablice na każdym wylocie; wieś przy drodze: na obu końcach.
+  if (s.tier !== null) {
     const first = s.frontages.filter((f) => f.edge.kind !== 'local');
     first.forEach((f, idx) => {
       const e = f.edge;
