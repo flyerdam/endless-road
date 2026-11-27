@@ -337,17 +337,25 @@ function tryPlace(ctx: Ctx, b: Building, x: number, z: number, ux: number, uz: n
   const hd = b.d / 2 + 1;
   let lo = Infinity;
   let hi = -Infinity;
-  for (const [a, c] of [
-    [0, 0],
-    [-hw, -hd],
-    [hw, -hd],
-    [-hw, hd],
-    [hw, hd],
-  ] as const) {
+  // Środek i obwód co ok. 5 m: długi budynek nie może przykryć ulicy między narożnikami.
+  const nw = Math.max(1, Math.ceil((2 * hw) / 5));
+  const nd = Math.max(1, Math.ceil((2 * hd) / 5));
+  const pts: [number, number][] = [[0, 0]];
+  for (let q = 0; q <= nw; q++) {
+    const a = -hw + (2 * hw * q) / nw;
+    pts.push([a, -hd], [a, hd]);
+  }
+  for (let q = 1; q < nd; q++) {
+    const c = -hd + (2 * hd * q) / nd;
+    pts.push([-hw, c], [hw, c]);
+  }
+  for (const [a, c] of pts) {
     const px = x + ux * a + vx * c;
     const pz = z + uz * a + vz * c;
     const hit = world.roadAt(px, pz);
     if (hit && hit.inside > -1.5) return false;
+    // W strefie autostrady i jej zjazdów (nasypy, węzły) nie stawiamy domów.
+    if (hit && (hit.kind === 'highway' || hit.kind === 'ramp')) return false;
     const h = world.heightAt(px, pz);
     lo = Math.min(lo, h);
     hi = Math.max(hi, h);

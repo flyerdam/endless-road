@@ -1,6 +1,7 @@
 import { REGION_SIZE } from '../world/constants';
 import type { RegionNode } from '../world/regions';
 import { roadLabel, type RoadLabel } from '../world/roadNames';
+import { junctionShape } from '../world/junctionGeometry';
 import { ROAD_SPECS, samplePoint, type RoadEdge } from '../world/roads';
 import { pointAt } from '../world/settlements';
 import type { World } from '../world/world';
@@ -54,12 +55,18 @@ function indexAt(e: RoadEdge, s: number): number {
 
 /** Oznaczenie wylotu na drogowskazie: zjazd, wjazd na autostradę (jej numer) albo numer drogi. */
 function exitLabel(world: World, e: RoadEdge): RoadLabel {
+  if (e.ramp?.target) return roadLabel(world.seed, e.ramp.target.highway);
   if (e.ramp) return e.ramp.exit ? { text: 'zjazd', kind: 'ramp' } : roadLabel(world.seed, e.ramp.highway);
   return roadLabel(world.seed, e);
 }
 
 /** Miejscowość, do której prowadzi droga w danym kierunku (dla wjazdu: koniec autostrady). */
 function destinationOf(world: World, e: RoadEdge, dir: 1 | -1): string {
+  if (e.ramp?.target) {
+    const t = e.ramp.target;
+    const far = t.dir === 1 ? t.highway.b : t.highway.a;
+    return world.settlements.townName(far.i, far.j);
+  }
   if (e.ramp && !e.ramp.exit) {
     const h = e.ramp.highway;
     const far = e.ramp.highwayDir === 1 ? h.b : h.a;
@@ -102,7 +109,13 @@ export class RouteTracker {
     return this.leg.dir === 1 ? this.leg.edge.b : this.leg.edge.a;
   }
 
+  /** Ostatnia znana pozycja auta (łuk ronda liczony od niej). */
+  private px: number | undefined;
+  private pz: number | undefined;
+
   update(world: World, x: number, z: number, yaw: number, y?: number): void {
+    this.px = x;
+    this.pz = z;
     if (!this.leg || !this.project(x, z)) this.locate(world, x, z, yaw, y);
     const leg = this.leg;
     if (!leg) return;
@@ -180,7 +193,10 @@ export class RouteTracker {
     if (exits.length === 0) return null;
     const chosen = exits.find((x) => x.leg.edge.id === this.chosen);
     if (chosen) return chosen;
-    return exits.reduce((best, x) => (Math.abs(x.angle) < Math.abs(best.angle) ? x : best));
+    // Bez wyboru jedziemy dalej drogą (zjazdy i łącznice odchodzące wcześniej tylko na życzenie).
+    const atEnd = exits.filter((x) => x.branch === 0);
+    const pool = atEnd.length > 0 ? atEnd : exits;
+    return pool.reduce((best, x) => (Math.abs(x.angle) < Math.abs(best.angle) ? x : best));
   }
 
   /** Zmienia wybrany wylot: −1 w lewo, +1 w prawo, 0 prosto. */
@@ -208,6 +224,9 @@ export class RouteTracker {
   pointAhead(world: World, dist: number, lane: (e: RoadEdge) => number): RoutePoint | null {
     const leg = this.leg;
     if (!leg) return null;
+    // Rondo: zamiast na przełaj przez wyspę jedziemy łukiem jezdni okrężnej.
+    const ahead = this.roundaboutPath(world, dist, lane);
+    if (ahead) return ahead;
     let target: Leg = leg;
     let s = this.s + dist * leg.dir;
     const next = this.next(world);
@@ -222,6 +241,78 @@ export class RouteTracker {
     const off = lane(target.edge);
     // Prawa strona kierunku jazdy (tx, tz) to (−tz, tx).
     return { x: p.x - tz * off, z: p.z + tx * off, tx, tz, edge: target.edge };
+  }
+
+  /**
+   * Punkt trasy na rondzie: przed rondem (wjazd, łuk, wylot) albo tuż za
+   * nim (dokończenie łuku od miejsca, w którym jest auto). Ruch prawostronny:
+   * wyspa po lewej, czyli kąt wokół środka maleje. null, gdy rondo nie dotyczy.
+   */
+  private roundaboutPath(world: World, dist: number, lane: (e: RoadEdge) => number): RoutePoint | null {
+    const leg = this.leg!;
+    const e = leg.edge;
+    const around = (node: RegionNode) => {
+      if (!Number.isFinite(node.i)) return null;
+      const rb = junctionShape(world.roads, node.i, node.j)?.roundabout;
+      return rb ? { cx: node.x, cz: node.z, R: rb.lane } : null;
+    };
+    const angleOf = (edge: RoadEdge, sNear: number, cx: number, cz: number) => {
+      const q = samplePoint(edge, Math.max(0, Math.min(edge.length, sNear)));
+      return Math.atan2(q.z - cz, q.x - cx);
+    };
+    const onArc = (cx: number, cz: number, R: number, th: number): RoutePoint => ({
+      x: cx + Math.cos(th) * R,
+      z: cz + Math.sin(th) * R,
+      tx: Math.sin(th),
+      tz: -Math.cos(th),
+      edge: e,
+    });
+    const onLeg = (target: Leg, s: number): RoutePoint => {
+      const p = pointAt(target.edge, Math.max(0, Math.min(target.edge.length, s)));
+      const tx = p.tx * target.dir;
+      const tz = p.tz * target.dir;
+      const off = lane(target.edge);
+      return { x: p.x - tz * off, z: p.z + tx * off, tx, tz, edge: target.edge };
+    };
+    const sweep = (from: number, to: number) => {
+      let d = from - to;
+      while (d <= 0.05) d += Math.PI * 2;
+      while (d > Math.PI * 2 + 0.05) d -= Math.PI * 2;
+      return d;
+    };
+    // 1. Rondo przed nami.
+    const end = leg.dir === 1 ? e.b : e.a;
+    const rbEnd = around(end);
+    const next = rbEnd ? this.next(world) : null;
+    if (rbEnd && next && next.branch === 0) {
+      const entry = this.remaining - rbEnd.R;
+      if (dist > entry) {
+        const sEnd = leg.dir === 1 ? e.length : 0;
+        const thIn = angleOf(e, sEnd - leg.dir * (rbEnd.R + 4), rbEnd.cx, rbEnd.cz);
+        const thOut = angleOf(next.leg.edge, next.startS + next.leg.dir * (rbEnd.R + 4), rbEnd.cx, rbEnd.cz);
+        const arc = sweep(thIn, thOut) * rbEnd.R;
+        const u = dist - entry;
+        if (u <= arc) return onArc(rbEnd.cx, rbEnd.cz, rbEnd.R, thIn - u / rbEnd.R);
+        return onLeg(next.leg, next.startS + next.leg.dir * (rbEnd.R + u - arc));
+      }
+      return null;
+    }
+    // 2. Właśnie zjeżdżamy z ronda: auto jest jeszcze na jezdni okrężnej.
+    const start = leg.dir === 1 ? e.a : e.b;
+    const rbStart = around(start);
+    const fromStart = leg.dir === 1 ? this.s : e.length - this.s;
+    if (rbStart && fromStart < rbStart.R + 3 && this.px !== undefined) {
+      const thCar = Math.atan2(this.pz! - rbStart.cz, this.px - rbStart.cx);
+      const sStart = leg.dir === 1 ? 0 : e.length;
+      const thOut = angleOf(e, sStart + leg.dir * (rbStart.R + 4), rbStart.cx, rbStart.cz);
+      let d = thCar - thOut;
+      while (d < -0.3) d += Math.PI * 2;
+      while (d > Math.PI * 2 - 0.3) d -= Math.PI * 2;
+      const arc = Math.max(0, d) * rbStart.R;
+      if (dist <= arc) return onArc(rbStart.cx, rbStart.cz, rbStart.R, thCar - dist / rbStart.R);
+      return onLeg(leg, sStart + leg.dir * (rbStart.R + dist - arc));
+    }
+    return null;
   }
 
   /** Rzut auta na bieżącą drogę w okolicy poprzedniej próbki; false, gdy auto z niej zjechało. */

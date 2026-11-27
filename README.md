@@ -31,7 +31,7 @@ Gra działa pod adresem `http://localhost:5173`.
 - **1/2/3**: auto, motocykl, tir · **V**: kamera z tyłu / z kabiny · **K**: asystent pasa · **R**: powrót na drogę
 - **M**: mapa (mała, pełnoekranowa; kółko myszy przybliża) · **J**: dziennik odkryć · **N**: skok na skrzyżowanie
 - **L**: światła · **T**: zatrzymanie pory dnia · **H**: +1 godzina · **U**: dźwięk
-- **Esc**: menu · **F3**: statystyki (FPS, chunki, draw calle) · **G**: lot swobodny
+- **Esc**: menu · **F3**: statystyki (FPS, chunki, draw calle) · **G**: lot swobodny · **4**: super auto 500 km/h (debug)
 
 Pad (Gamepad API): lewa gałka skręca, prawy spust to gaz, lewy hamulec, przycisk A to ręczny.
 

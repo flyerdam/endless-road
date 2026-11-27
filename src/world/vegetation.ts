@@ -11,7 +11,7 @@ import type { World } from './world';
  * sąsiednie chunki nigdy się nie dublują ani nie gubią drzew na granicy.
  */
 
-const CELL = 10;
+const CELL = 8;
 
 export interface Tree {
   x: number;
@@ -50,7 +50,7 @@ export function chunkTrees(world: World, cx: number, cz: number): Tree[] {
       if (x < x0 || x >= x0 + CHUNK_SIZE || z < z0 || z >= z0 + CHUNK_SIZE) continue;
       const roll = toUnitFloat(hash3(seed, gi, gj, 3));
       // Las: gęsto tam, gdzie maska; poza lasem rzadkie pojedyncze drzewa.
-      let p = world.forestAt(x, z) * 0.75 + 0.012;
+      let p = world.forestAt(x, z) * 0.88 + 0.012;
       for (const s of settlements) {
         const dx = x - s.x;
         const dz = z - s.z;

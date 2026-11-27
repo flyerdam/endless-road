@@ -88,7 +88,7 @@ export function createWorld(seed: number, fieldCacheSize = 32): World {
       if (h < WATER_LEVEL + 2.5 || h > 168) return 0;
       const n = forestNoise(x, z);
       // Wyżej las rzednie, a tuż nad wodą go nie ma.
-      return smoothstep(0.02, 0.3, n) * (1 - smoothstep(130, 168, h)) * smoothstep(WATER_LEVEL + 2.5, WATER_LEVEL + 8, h);
+      return smoothstep(-0.06, 0.22, n) * (1 - smoothstep(130, 168, h)) * smoothstep(WATER_LEVEL + 2.5, WATER_LEVEL + 8, h);
     },
   };
   return world;

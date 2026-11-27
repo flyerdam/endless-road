@@ -102,7 +102,19 @@ export const TRUCK: VehicleSpec = {
   camera: { distance: 22, height: 5.2, cab: [-0.6, 2.75, -1.6] },
 };
 
-export const VEHICLES: readonly VehicleSpec[] = [CAR, MOTORCYCLE, TRUCK];
+/** Super auto do debugowania (klawisz 4): 500 km/h, mocne hamulce i przyczepność. */
+export const SUPER: VehicleSpec = {
+  ...CAR,
+  name: 'super auto',
+  maxSpeed: 500 / 3.6,
+  accel: 14,
+  brake: 20,
+  drag: 0.00008,
+  maxLateralAccel: 16,
+  steerRate: 3.2,
+};
+
+export const VEHICLES: readonly VehicleSpec[] = [CAR, MOTORCYCLE, TRUCK, SUPER];
 
 export type SurfaceKind = 'asphalt' | 'grass' | 'water';
 

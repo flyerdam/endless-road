@@ -104,7 +104,8 @@ export class RoadField {
       }
     }
     for (const p of pads.values()) {
-      const r = roads.junctionRadius(p.i, p.j);
+      // Na rondzie „skrzyżowanie” obejmuje całą jezdnię okrężną.
+      const r = junctionShape(roads, p.i, p.j)?.roundabout?.outer ?? roads.junctionRadius(p.i, p.j);
       // Teren spłaszczamy pod całym placem (z wyokrągleniami), a „skrzyżowanie” dla pojazdu to sam plac.
       const inner = (junctionShape(roads, p.i, p.j)?.radius ?? r) + PAD_MARGIN;
       this.add(p.x, p.z, p.x, p.z, p.y, p.y, inner, inner + PAD_EMBANKMENT, r, KIND_CODE.junction, false, this.nextRoadId++, false);

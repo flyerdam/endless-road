@@ -7,6 +7,7 @@ import { REGION_SIZE } from './constants';
 import { MIN_ROAD_Y, type RegionNode, type SettlementTier } from './regions';
 import { clampGrade, ROAD_SPECS, sampleHermite, smooth, type RoadEdge, type RoadNetwork } from './roads';
 import { JUNCTION_TRIM } from './roadProfile';
+import { junctionShape } from './junctionGeometry';
 import { planStreets } from './streetPlan';
 import { WATER_LEVEL, type Terrain } from './terrain';
 
@@ -199,7 +200,11 @@ export class SettlementLayer {
       roads: this.edgesNear(node.x - reach, node.z - reach, node.x + reach, node.z + reach),
       terrain: this.terrain,
       shape: this.shape,
-      plaza: this.roads.junctionRadius(i, j) > 0 ? { y: node.y, radius: this.roads.junctionRadius(i, j) * JUNCTION_TRIM } : null,
+      // Ulice z placu zaczynają się na jego skraju; na rondzie na krawędzi jezdni okrężnej.
+      plaza:
+        this.roads.junctionRadius(i, j) > 0
+          ? { y: node.y, radius: junctionShape(this.roads, i, j)?.roundabout?.outer ?? this.roads.junctionRadius(i, j) * JUNCTION_TRIM }
+          : null,
     });
     const streets = plan.streets;
     for (const st of streets) frontages.push({ edge: st, s0: st.trimA + 7, s1: st.trimB - 7 });

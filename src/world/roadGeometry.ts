@@ -1,5 +1,6 @@
 import { CHUNK_SIZE, REGION_SIZE } from './constants';
 import { emitJunctionSurface, junctionShape } from './junctionGeometry';
+import { emitSidewalks } from './streetFurniture';
 import { MeshBuilder, type MeshData } from './meshBuilder';
 import { BARRIER_HALF, BARRIER_HEIGHT, ROAD_SURFACE_OFFSET } from './roadProfile';
 import { ROAD_SPECS, type RoadEdge, type RoadKind } from './roads';
@@ -77,11 +78,11 @@ const LOCAL_STRIPS: Strip[] = [{ from: -3, to: 3, color: ASPHALT_LOCAL }];
 
 /** Zjazd: jeden pas z liniami krawędziowymi. */
 const RAMP_STRIPS: Strip[] = [
-  { from: -3.5, to: -2.7, color: SHOULDER },
-  { from: -2.7, to: -2.55, color: LINE },
-  { from: -2.55, to: 2.55, color: ASPHALT_RAMP },
-  { from: 2.55, to: 2.7, color: LINE },
-  { from: 2.7, to: 3.5, color: SHOULDER },
+  { from: -4.25, to: -2.85, color: SHOULDER },
+  { from: -2.85, to: -2.7, color: LINE },
+  { from: -2.7, to: 2.7, color: ASPHALT_RAMP },
+  { from: 2.7, to: 2.85, color: LINE },
+  { from: 2.85, to: 4.25, color: SHOULDER },
 ];
 
 const FAR_STRIPS: Record<RoadKind, Strip[]> = {
@@ -92,7 +93,7 @@ const FAR_STRIPS: Record<RoadKind, Strip[]> = {
   ],
   national: [{ from: -4.5, to: 4.5, color: ASPHALT_NATIONAL }],
   regional: [{ from: -3.75, to: 3.75, color: ASPHALT_REGIONAL }],
-  ramp: [{ from: -3.5, to: 3.5, color: ASPHALT_RAMP }],
+  ramp: [{ from: -4.25, to: 4.25, color: ASPHALT_RAMP }],
   local: LOCAL_STRIPS,
 };
 
@@ -176,6 +177,9 @@ export function buildRoadGeometry(world: World, cx: number, cz: number, lod: num
       k = k2;
     }
   }
+
+  // Chodniki w miejscowościach (tylko z bliska).
+  if (lod === 0) emitSidewalks(mb, world, world.settlements.around(I, J), x0, z0, CHUNK_SIZE, yOff);
 
   // Place skrzyżowań (na poziomie terenu) leżące w tym chunku.
   for (const node of nodes.values()) {

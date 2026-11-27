@@ -221,6 +221,7 @@ export class RegionGrid {
   private readonly highwayNear = new BoundedCache<string, Route[]>(64);
   private readonly nationalNear = new BoundedCache<string, Route[]>(256);
   private readonly linkCache = new BoundedCache<string, NodeLink[]>(4096);
+  private readonly prunedCache = new BoundedCache<string, NodeLink[]>(4096);
   private readonly edgeCosts = new BoundedCache<string, number>(16384);
 
   constructor(private readonly terrain: Terrain) {
@@ -671,8 +672,39 @@ export class RegionGrid {
     }
   }
 
-  /** Wszyscy sąsiedzi połączeni z węzłem (i, j), z klasą drogi i trasami. */
+  /**
+   * Wszyscy sąsiedzi połączeni z węzłem (i, j), z klasą drogi i trasami.
+   * W węzłach z pięcioma i więcej drogami naziemnymi najdłuższa droga
+   * wojewódzka znika (o ile drugi koniec ma dość innych połączeń): w
+   * rzeczywistości większość skrzyżowań ma 3 wloty, rzadziej 4.
+   */
   links(i: number, j: number): NodeLink[] {
+    return this.prunedCache.getOrCreate(key(i, j), () =>
+      this.rawLinks(i, j).filter((l) => l.kind !== 'regional' || !(this.wantsDrop(i, j, l.i, l.j) || this.wantsDrop(l.i, l.j, i, j))),
+    );
+  }
+
+  /** Czy węzeł (i, j) chce pozbyć się drogi wojewódzkiej do (ni, nj). */
+  private wantsDrop(i: number, j: number, ni: number, nj: number): boolean {
+    const raw = this.rawLinks(i, j);
+    const surface = raw.filter((l) => l.kind !== 'highway');
+    if (surface.length < 5) return false;
+    const p = this.node(i, j);
+    let longest: NodeLink | null = null;
+    let best = -1;
+    for (const l of surface) {
+      if (l.kind !== 'regional') continue;
+      const d = this.dist2(p, this.node(l.i, l.j));
+      if (d > best) {
+        best = d;
+        longest = l;
+      }
+    }
+    if (!longest || longest.i !== ni || longest.j !== nj) return false;
+    return this.rawLinks(ni, nj).filter((l) => l.kind !== 'highway').length >= 3;
+  }
+
+  private rawLinks(i: number, j: number): NodeLink[] {
     return this.linkCache.getOrCreate(key(i, j), () => {
       const byNeighbor = new Map<string, NodeLink>();
       const claim = (ni: number, nj: number, kind: 'highway' | 'national', id: number) => {

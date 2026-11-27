@@ -58,18 +58,21 @@ describe('węzły autostradowe', () => {
     car.place(pose.x, pose.z, pose.yaw, ground);
     let maxY = -Infinity;
     let near = 0;
+    // Jedziemy prosto do węzła i kończymy na placu (dalej na wprost może nie być drogi).
     for (let t = 0; t < 12; t += DT) {
       car.update(DT, { steer: 0, throttle: 0.5, brake: 0, handbrake: false, autopilot: false }, ground);
-      if (Math.hypot(car.x - node.x, car.z - node.z) < 30) {
+      const d = Math.hypot(car.x - node.x, car.z - node.z);
+      if (d < 30) {
         near++;
         maxY = Math.max(maxY, car.y);
       }
+      if (d < 4) break;
     }
     expect(near).toBeGreaterThan(0);
     expect(maxY).toBeLessThan(node.y + 2);
   });
 
-  it('ma cztery zjazdy i wjazdy łączące autostradę z placem', () => {
+  it('ma cztery zjazdy i wjazdy łączące autostradę z drogą poprzeczną (skrzyżowania T) albo z placem', () => {
     const ramps = world.roads.rampsOf(i, j);
     expect(ramps.length).toBe(4);
     for (const r of ramps) {
@@ -79,9 +82,19 @@ describe('węzły autostradowe', () => {
       const other = info.exit ? r.count - 1 : 0;
       expect(Math.hypot(r.xs[end]! - atHighway.x, r.zs[end]! - atHighway.z)).toBeLessThan(10);
       expect(r.ys[end]).toBeCloseTo(atHighway.y, 3);
-      expect(Math.hypot(r.xs[other]! - node.x, r.zs[other]! - node.z)).toBeLessThan(L.plaza + 1);
-      expect(r.ys[other]).toBeCloseTo(node.y, 6);
+      if (info.road) {
+        // Koniec na osi drogi poprzecznej, na jej wysokości, kawałek od placu.
+        const p = samplePoint(info.road.edge, info.road.s);
+        expect(Math.hypot(r.xs[other]! - p.x, r.zs[other]! - p.z)).toBeLessThan(0.01);
+        expect(r.ys[other]).toBeCloseTo(p.y, 6);
+        expect(Math.hypot(p.x - node.x, p.z - node.z)).toBeGreaterThan(L.plaza + 20);
+      } else {
+        expect(Math.hypot(r.xs[other]! - node.x, r.zs[other]! - node.z)).toBeLessThan(L.plaza + 1);
+        expect(r.ys[other]).toBeCloseTo(node.y, 6);
+      }
     }
+    // Na placu nie kończy się żaden zjazd, jeśli są drogi poprzeczne po obu stronach.
+    expect(ramps.some((r) => r.ramp!.road)).toBe(true);
   });
 
   it('cruise zjeżdża z autostrady, przejeżdża plac pod wiaduktem i wraca na autostradę', () => {
@@ -127,4 +140,71 @@ describe('węzły autostradowe', () => {
     expect(seen[seen.length - 1]).toBe('highway');
     expect(onAsphalt / steps).toBeGreaterThan(0.99);
   }, 60_000);
+});
+
+describe('węzły autostrada–autostrada', () => {
+  const w = createWorld(seedFromString('polska'));
+  const g = worldGround(w);
+  // Węzeł, w którym krzyżują się dwie autostrady przelotowe (koniczyna).
+  let node: [number, number] = [0, 0];
+  for (let j = -10; j <= 10; j++) for (let i = -10; i <= 10; i++) if (w.roads.layout(i, j).pairs.length >= 2) node = [i, j];
+  const [i, j] = node;
+  const links = w.roads.rampsOf(i, j).filter((r) => r.ramp?.target);
+
+  it('ma łącznice na wszystkie skręty, które nie przecinają autostrad', () => {
+    expect(links.length).toBe(8);
+    const arms = w.roads.edgesOfNode(i, j).filter((e) => e.kind === 'highway');
+    for (const c of links) {
+      for (let k = 0; k < c.count; k += 3) {
+        if (c.ss[k]! < 160 || c.ss[k]! > c.length - 160) continue;
+        for (const a of arms) {
+          for (let q = 0; q < a.count; q += 2) expect(Math.hypot(a.xs[q]! - c.xs[k]!, a.zs[q]! - c.zs[k]!), c.id).toBeGreaterThan(20);
+        }
+      }
+    }
+  });
+
+  for (const kind of ['prawo', 'lewo (pętla)'] as const) {
+    it(`cruise przejeżdża łącznicą z autostrady na autostradę: skręt w ${kind}`, () => {
+      // Łącznica w prawo zaczyna się przed węzłem, pętla za nim (na ramieniu przelotowym).
+      const c = links.find((r) => (kind === 'prawo' ? r.id.length > 0 && r.ramp!.reach > 300 : r.ramp!.reach < 300))!;
+      const info = c.ramp!;
+      const h = info.highway;
+      // Start na ramieniu X (z identyfikatora łącznicy), 1 km przed węzłem, w stronę węzła.
+      const [xi, xj] = /:(-?\d+),(-?\d+)>/.exec(c.id)!.slice(1).map(Number) as [number, number];
+      const X = w.roads.edgesOfNode(i, j).find((e) => (e.a.i === xi && e.a.j === xj) || (e.b.i === xi && e.b.j === xj))!;
+      const fromA = X.a.i === i && X.a.j === j;
+      const k = Math.round(Math.min(1000, X.length * 0.4) / 5);
+      const pose = poseOnEdge(w, X, fromA ? k : X.count - 1 - k, fromA ? -1 : 1);
+      void h;
+      const car = new Vehicle(CAR);
+      car.place(pose.x, pose.z, pose.yaw, g);
+      const route = new RouteTracker();
+      const cruise = new Cruise(() => false);
+      cruise.active = true;
+      cruise.speed = 100 / 3.6;
+      const seen: string[] = [];
+      let onAsphalt = 0;
+      let steps = 0;
+      for (let t = 0; t < 150; t += DT) {
+        route.update(w, car.x, car.z, car.yaw, car.y);
+        const leg = route.leg;
+        if (leg && seen[seen.length - 1] !== leg.edge.id) seen.push(leg.edge.id);
+        const options = route.exits(w);
+        const idx = options.findIndex((x) => x.leg.edge.id === c.id);
+        if (idx >= 0) {
+          const cur = options.findIndex((x) => x.leg.edge.id === route.next(w)?.leg.edge.id);
+          for (let n = 0; n < Math.abs(idx - cur); n++) route.select(w, idx > cur ? 1 : -1);
+        }
+        car.update(DT, cruise.input(w, car, route), g);
+        steps++;
+        if (car.surface === 'asphalt') onAsphalt++;
+        if (seen.includes(c.id) && leg?.edge.id === info.target!.highway.id) break;
+      }
+      expect(seen).toContain(c.id);
+      // Po łącznicy jedziemy autostradą docelową.
+      expect(seen.indexOf(info.target!.highway.id)).toBeGreaterThan(seen.indexOf(c.id));
+      expect(onAsphalt / steps).toBeGreaterThan(0.99);
+    }, 60_000);
+  }
 });

@@ -477,6 +477,9 @@ export function planStreets(o: StreetPlanOptions): StreetPlan {
         const c = [at[k * vs.length + l]!, at[(k + 1) * vs.length + l]!, at[(k + 1) * vs.length + l + 1]!, at[k * vs.length + l + 1]!];
         if (c.some((i) => i < 0 || verts[i]!.host)) continue;
         if (!edge(c[0]!, c[1]!) || !edge(c[1]!, c[2]!) || !edge(c[2]!, c[3]!) || !edge(c[3]!, c[0]!)) continue;
+        // Rynek tylko na płaskim kwartale.
+        const ys = c.map((i) => verts[i]!.y);
+        if (Math.max(...ys) - Math.min(...ys) > 5) continue;
         let cx = 0;
         let cz = 0;
         for (const i of c) {

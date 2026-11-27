@@ -26,7 +26,7 @@ export const RAMP_REACH = 430;
 /** Najkrótsza krawędź autostrady, przy której zmieści się zjazd. */
 const RAMP_MIN_EDGE = 1000;
 /** Połowa szerokości jezdni dróg (kopie wartości z ROAD_SPECS, bez cyklu importów). */
-const HALF = { highway: 11.5, national: 4.5, regional: 3.75, ramp: 3.5 } as const;
+const HALF = { highway: 11.5, national: 4.5, regional: 3.75, ramp: 4.25 } as const;
 /** Najdłuższa płyta mostu po jednej stronie węzła (m). */
 const MAX_SPAN = 260;
 
@@ -95,7 +95,9 @@ export function computeLayout(grid: RegionGrid, i: number, j: number): NodeLayou
     return Math.sqrt((q.x - n.x) * (q.x - n.x) + (q.z - n.z) * (q.z - n.z));
   };
 
-  // 1. Pary przelotowe: najbardziej przeciwne autostrady (kąt ponad ok. 127°).
+  // 1. Pary przelotowe: najpierw dwie części tej samej trasy (autostrada może
+  // w węźle skręcać, ale nigdy nie kończy się na skrzyżowaniu w poziomie),
+  // potem najbardziej przeciwne autostrady różnych tras (kąt ponad ok. 127°).
   const hw = links.filter((l) => l.kind === 'highway');
   const candidates: { p: NodeLink; q: NodeLink; dot: number }[] = [];
   for (let x = 0; x < hw.length; x++) {
@@ -103,7 +105,10 @@ export function computeLayout(grid: RegionGrid, i: number, j: number): NodeLayou
       const [ax, az] = dirOf(hw[x]!);
       const [bx, bz] = dirOf(hw[y]!);
       const dot = ax * bx + az * bz;
-      if (dot < -0.6) candidates.push({ p: hw[x]!, q: hw[y]!, dot });
+      const sameRoute = hw[x]!.routes.some((r) => hw[y]!.routes.includes(r));
+      // Ta sama trasa ma pierwszeństwo (−10), o ile nie zawraca ostrzej niż ok. 60°.
+      if (sameRoute && dot < 0.5) candidates.push({ p: hw[x]!, q: hw[y]!, dot: dot - 10 });
+      else if (dot < -0.6) candidates.push({ p: hw[x]!, q: hw[y]!, dot });
     }
   }
   candidates.sort((u, v) => u.dot - v.dot);
@@ -135,8 +140,11 @@ export function computeLayout(grid: RegionGrid, i: number, j: number): NodeLayou
   });
 
   // 3. Zjazdy w wolnych ćwiartkach par nad placem.
+  // W węźle kilku autostrad są łącznice autostrada–autostrada (roads.ts), więc
+  // zwykłe zjazdy do placu by się z nimi krzyżowały.
+  const manyHighways = hw.length >= 3;
   for (const p of pairs) {
-    if (p.level === 0 || !exitWorthy) continue;
+    if (p.level === 0 || !exitWorthy || manyHighways) continue;
     const rx = -p.tz;
     const rz = p.tx;
     const own = (l: NodeLink) => (l.i === p.a[0] && l.j === p.a[1]) || (l.i === p.b[0] && l.j === p.b[1]);

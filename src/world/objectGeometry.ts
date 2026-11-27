@@ -1,6 +1,7 @@
 import { emitBuilding, emitLamp, settlementLamps } from './buildings';
 import { CHUNK_SIZE, REGION_SIZE } from './constants';
 import { emitJunctionFurniture, junctionShape } from './junctionGeometry';
+import { emitBusStops, emitSquare } from './streetFurniture';
 import { MeshBuilder, type MeshData } from './meshBuilder';
 import { chunkTrees, emitTree } from './vegetation';
 import type { World } from './world';
@@ -35,7 +36,9 @@ export function buildObjectGeometry(world: World, cx: number, cz: number, lod: n
       emitBuilding(mb, b, x0, z0, lod === 0);
       footprints.push(b.x - x0, b.z - z0, b.ux, b.uz, b.vx, b.vz, b.w, b.d);
     }
+    emitSquare(mb, world, s, x0, z0, CHUNK_SIZE, lod);
     if (lod < 2) {
+      emitBusStops(mb, world, s, x0, z0, CHUNK_SIZE);
       for (const l of settlementLamps(world, s)) {
         if (l.x >= x0 && l.x < x1 && l.z >= z0 && l.z < z1) emitLamp(mb, l, x0, z0);
       }
@@ -54,6 +57,13 @@ export function buildObjectGeometry(world: World, cx: number, cz: number, lod: n
         seen.add(key);
         const shape = junctionShape(world.roads, n.i, n.j);
         if (shape) emitJunctionFurniture(mb, shape, x0, z0);
+        // Wyspa ronda: dwa kwadraty (osiowy i obrócony o 45°) przybliżają koło do kolizji.
+        const rb = shape?.roundabout;
+        if (rb) {
+          const side = rb.island * 1.7;
+          footprints.push(n.x - x0, n.z - z0, 1, 0, 0, 1, side, side);
+          footprints.push(n.x - x0, n.z - z0, Math.SQRT1_2, Math.SQRT1_2, -Math.SQRT1_2, Math.SQRT1_2, side, side);
+        }
       }
     }
   }

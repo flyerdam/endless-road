@@ -35,11 +35,15 @@ export interface JunctionShape {
   radius: number;
   /** Obrys placu (wierzchołki dookoła węzła). */
   outline: [number, number][];
+  /** Krawędzie jezdni na placu: łamane od lewej krawędzi wlotu po wyokrągleniu do prawej krawędzi następnego. */
+  edges: [number, number][][];
   approaches: Approach[];
   /** Miejscowość większa niż wieś: przejścia dla pieszych. */
   builtUp: boolean;
   /** Duże miasto albo miasto: sygnalizacja świetlna zamiast znaków. */
   signals: boolean;
+  /** Rondo: promień wyspy środkowej i środka jezdni okrężnej (m), albo null. */
+  roundabout: { island: number; lane: number; outer: number } | null;
 }
 
 const RANK: Record<RoadKind, number> = { highway: 0, national: 1, regional: 2, ramp: 3, local: 4 };
@@ -66,7 +70,8 @@ function computeShape(net: RoadNetwork, i: number, j: number): JunctionShape | n
   if (L.plaza <= 0) return null;
   const node = net.grid.node(i, j);
   const edges: RoadEdge[] = L.ground.map((l) => net.edge(i, j, l.i, l.j, l.kind, l.routes));
-  for (const r of net.rampsOf(i, j)) edges.push(r);
+  // Zjazdy z końcem na placu (te z końcem na drodze poprzecznej mają własne skrzyżowanie T).
+  for (const r of net.rampsOf(i, j)) if (!r.ramp!.road) edges.push(r);
   const approaches: Approach[] = edges.map((e) => {
     const atNode = Number.isFinite(e.a.i) && e.a.i === i && e.a.j === j;
     const p = samplePoint(e, atNode ? Math.min(e.length, 18) : Math.max(0, e.length - 18));
@@ -105,6 +110,24 @@ function computeShape(net: RoadNetwork, i: number, j: number): JunctionShape | n
   }
   // Skrzyżowanie dwóch dróg (zakręt) nie ma podporządkowania.
   if (approaches.length <= 2) for (const a of approaches) a.major = true;
+
+  // Rondo: w miejscowości (nie we wsi) przy czterech wlotach albo w mieście
+  // przy trzech, z których co najmniej dwa to drogi krajowe.
+  const tierHere = net.grid.tier(i, j);
+  const surface = approaches.filter((a) => a.kind !== 'ramp');
+  const nationals = surface.filter((a) => a.kind === 'national').length;
+  const isRound =
+    tierHere !== 'village' && (surface.length >= 4 || (surface.length === 3 && nationals >= 2 && (tierHere === 'metro' || tierHere === 'city')));
+  const roundabout = isRound ? { island: tierHere === 'town' ? 8 : 12, lane: 0, outer: 0 } : null;
+  if (roundabout) {
+    roundabout.lane = roundabout.island + 3.6;
+    roundabout.outer = roundabout.island + 7.2;
+    // Na rondzie pierwszeństwo ma jadący po rondzie: każdy wlot ustępuje.
+    for (const a of approaches) {
+      a.major = false;
+      a.extent = Math.max(a.extent, roundabout.outer + 4);
+    }
+  }
 
   // Wyokrąglenia między kolejnymi wlotami: łuk stycznych do krawędzi jezdni.
   const n = approaches.length;
@@ -155,24 +178,70 @@ function computeShape(net: RoadNetwork, i: number, j: number): JunctionShape | n
 
   // Obrys: dla każdego wlotu prawy i lewy narożnik u końca placu, potem łuk do następnego.
   const outline: [number, number][] = [];
+  const edgeLines: [number, number][][] = [];
+  const corner = (A: Approach, side: 1 | -1): [number, number] => [
+    node.x + A.dx * A.extent - A.dz * A.half * side,
+    node.z + A.dz * A.extent + A.dx * A.half * side,
+  ];
   for (let k = 0; k < n; k++) {
     const A = approaches[k]!;
-    const nx = -A.dz;
-    const nz = A.dx;
-    const ex = node.x + A.dx * A.extent;
-    const ez = node.z + A.dz * A.extent;
-    outline.push([ex - nx * A.half, ez - nz * A.half], [ex + nx * A.half, ez + nz * A.half]);
+    outline.push(corner(A, -1), corner(A, 1));
     for (const p of fillets[k]!) outline.push(p);
+    // Linia krawędziowa: lewa krawędź wlotu A → wyokrąglenie → prawa krawędź wlotu B.
+    if (n >= 2 && fillets[k]!.length > 0) edgeLines.push([corner(A, 1), ...fillets[k]!, corner(approaches[(k + 1) % n]!, -1)]);
   }
   let radius = L.plaza;
   for (const [x, z] of outline) radius = Math.max(radius, Math.sqrt((x - node.x) * (x - node.x) + (z - node.z) * (z - node.z)));
 
   const tier = net.grid.tier(i, j);
-  const signals = (tier === 'metro' || tier === 'city') && approaches.filter((a) => a.kind !== 'ramp').length >= 3;
-  return { x: node.x, z: node.z, y: node.y, radius: radius + 1, outline, approaches, builtUp: tier !== 'village', signals };
+  const signals = !roundabout && (tier === 'metro' || tier === 'city') && approaches.filter((a) => a.kind !== 'ramp').length >= 3;
+  if (roundabout) radius = Math.max(radius, roundabout.outer + 2);
+  return {
+    x: node.x,
+    z: node.z,
+    y: node.y,
+    radius: radius + 1,
+    outline,
+    edges: roundabout ? [] : edgeLines,
+    approaches,
+    builtUp: tier !== 'village',
+    signals,
+    roundabout,
+  };
 }
 
 const LINE: Rgb = [234, 234, 226];
+const CURB: Rgb = [176, 176, 170];
+const ISLAND_GRASS: Rgb = [104, 150, 70];
+
+/** Okrąg jednostkowy (tylko geometria wizualna). */
+const SEG = 24;
+const UNIT: [number, number][] = Array.from({ length: SEG }, (_, k) => {
+  const a = (k / SEG) * Math.PI * 2;
+  // eslint-disable-next-line no-restricted-properties
+  return [Math.cos(a), Math.sin(a)];
+});
+
+function disc(mb: MeshBuilder, cx: number, cz: number, y: number, r: number): void {
+  for (let k = 0; k < SEG; k++) {
+    const [ax, az] = UNIT[k]!;
+    const [bx, bz] = UNIT[(k + 1) % SEG]!;
+    mb.triangleUp(cx, y, cz, cx + ax * r, y, cz + az * r, cx + bx * r, y, cz + bz * r);
+  }
+}
+
+function ring(mb: MeshBuilder, cx: number, cz: number, y: number, r0: number, r1: number): void {
+  for (let k = 0; k < SEG; k++) {
+    const [ax, az] = UNIT[k]!;
+    const [bx, bz] = UNIT[(k + 1) % SEG]!;
+    mb.quadUp([
+      [cx + ax * r0, y, cz + az * r0],
+      [cx + bx * r0, y, cz + bz * r0],
+      [cx + bx * r1, y, cz + bz * r1],
+      [cx + ax * r1, y, cz + az * r1],
+    ]);
+  }
+}
 const ISLAND: Rgb = [196, 196, 190];
 
 /** Plac (z obrysu) i oznakowanie poziome wlotów; y: wysokość nawierzchni placu. */
@@ -186,9 +255,89 @@ export function emitJunctionSurface(mb: MeshBuilder, sh: JunctionShape, asphalt:
     const [bx, bz] = o[(q + 1) % o.length]!;
     mb.triangleUp(cx, y, cz, ax - x0, y, az - z0, bx - x0, y, bz - z0);
   }
+  // Rondo: jezdnia okrężna (dysk) i wyspa środkowa z krawężnikiem i trawą.
+  const rb = sh.roundabout;
+  if (rb) {
+    mb.color(asphalt);
+    disc(mb, cx, cz, y, rb.outer);
+    mb.color(CURB);
+    ring(mb, cx, cz, y + 0.18, rb.island, rb.island + 0.4);
+    for (let k = 0; k < SEG; k++) {
+      const [ax, az] = UNIT[k]!;
+      const [bx, bz] = UNIT[(k + 1) % SEG]!;
+      const r0 = rb.island + 0.4;
+      mb.quad([
+        [cx + ax * r0, y, cz + az * r0],
+        [cx + bx * r0, y, cz + bz * r0],
+        [cx + bx * r0, y + 0.18, cz + bz * r0],
+        [cx + ax * r0, y + 0.18, cz + az * r0],
+      ]);
+    }
+    mb.color(ISLAND_GRASS);
+    disc(mb, cx, cz, y + 0.2, rb.island);
+    if (detail) {
+      mb.color(LINE);
+      ring(mb, cx, cz, y + 0.016, rb.island + 0.9, rb.island + 1.05);
+      ring(mb, cx, cz, y + 0.016, rb.outer - 0.6, rb.outer - 0.45);
+    }
+  }
   if (!detail) return;
 
   const yl = y + 0.015;
+  // Linie krawędziowe wzdłuż wyokrągleń (0,15 m od krawędzi jezdni w stronę węzła).
+  mb.color(LINE);
+  const strip = (pts: [number, number][], inset: number, width: number, dashed = false) => {
+    let run = 0;
+    for (let q = 0; q + 1 < pts.length; q++) {
+      const [ax, az] = pts[q]!;
+      const [bx, bz] = pts[q + 1]!;
+      const ex = bx - ax;
+      const ez = bz - az;
+      const el = Math.sqrt(ex * ex + ez * ez);
+      if (el < 1e-6) continue;
+      // Normalna w stronę węzła: wybieramy tę z dwóch, która wskazuje bliżej środka.
+      let nx = -ez / el;
+      let nz = ex / el;
+      if ((sh.x - (ax + bx) / 2) * nx + (sh.z - (az + bz) / 2) * nz < 0) {
+        nx = -nx;
+        nz = -nz;
+      }
+      const steps = dashed ? Math.max(1, Math.round(el / 1)) : 1;
+      for (let t = 0; t < steps; t++) {
+        const u0 = t / steps;
+        const u1 = (t + 1) / steps;
+        if (dashed && Math.floor((run + el * u0) / 1.5) % 2 === 1) continue;
+        const p0x = ax + ex * u0 + nx * inset;
+        const p0z = az + ez * u0 + nz * inset;
+        const p1x = ax + ex * u1 + nx * inset;
+        const p1z = az + ez * u1 + nz * inset;
+        mb.quadUp([
+          [p0x - x0, yl, p0z - z0],
+          [p1x - x0, yl, p1z - z0],
+          [p1x + nx * width - x0, yl, p1z + nz * width - z0],
+          [p0x + nx * width - x0, yl, p0z + nz * width - z0],
+        ]);
+      }
+      run += el;
+    }
+  };
+  for (const line of sh.edges) strip(line, 0.85, 0.15);
+  // Linie prowadzące drogi z pierwszeństwem: przerywana oś przez skrzyżowanie.
+  const major = sh.approaches.filter((a) => a.major && a.kind !== 'ramp');
+  if (major.length === 2) {
+    const [A, B] = major as [Approach, Approach];
+    const pa: [number, number] = [sh.x + A.dx * A.extent, sh.z + A.dz * A.extent];
+    const pb: [number, number] = [sh.x + B.dx * B.extent, sh.z + B.dz * B.extent];
+    const curve: [number, number][] = [];
+    for (let q = 0; q <= 8; q++) {
+      const u = q / 8;
+      const w0 = (1 - u) * (1 - u);
+      const w1 = 2 * u * (1 - u);
+      const w2 = u * u;
+      curve.push([w0 * pa[0] + w1 * sh.x + w2 * pb[0], w0 * pa[1] + w1 * sh.z + w2 * pb[1]]);
+    }
+    strip(curve, -0.075, 0.15, true);
+  }
   for (const a of sh.approaches) {
     const nx = -a.dz;
     const nz = a.dx;

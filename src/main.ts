@@ -7,6 +7,7 @@ import { addNightGlow, Atmosphere } from './render/atmosphere';
 import { CarModel } from './render/carModel';
 import { ChaseCamera } from './render/chaseCamera';
 import { FlyCamera } from './render/flyCamera';
+import { DirectionSignLayer } from './render/directionSignLayer';
 import { PlaceSignLayer } from './render/placeSignLayer';
 import { Prefetcher } from './render/prefetch';
 import { createScene } from './render/scene';
@@ -80,6 +81,8 @@ const streamer = new ChunkStreamer(pool, terrainMaterial, roadMaterial, objectMa
 scene.add(streamer.group);
 const signs = new PlaceSignLayer();
 scene.add(signs.group);
+const directions = new DirectionSignLayer();
+scene.add(directions.group);
 
 const fly = new FlyCamera(camera, canvas);
 fly.enabled = false;
@@ -240,6 +243,7 @@ function setSeed(text: string, at?: { x: number; z: number; yaw?: number }) {
   streamer.reset(seed);
   prefetch.reset();
   signs.clear();
+  directions.clear();
   currentPlace = null;
   lastJunction = '';
   const pose = at ? nearestRoadPose(world, at.x, at.z, at.yaw) : null;
@@ -401,6 +405,7 @@ window.addEventListener('keydown', (e) => {
     case 'Digit1':
     case 'Digit2':
     case 'Digit3':
+    case 'Digit4':
       if (mode === 'drive') switchVehicle(Number(e.code.slice(5)) - 1);
       break;
     case 'KeyC':
@@ -552,7 +557,7 @@ renderer.setAnimationLoop((now: number) => {
 
   const p = focus();
   streamer.update(p.x, p.z, p.fx, p.fz);
-  if (worldLoading && streamer.readyAround(car.x, car.z)) {
+  if (worldLoading && streamer.readyAround(p.x, p.z)) {
     worldLoading = false;
     menu.setLoading(false);
     if (resumeWhenReady) {
@@ -562,6 +567,7 @@ renderer.setAnimationLoop((now: number) => {
   }
   prefetch.update(world, p.x, p.z, p.fx, p.fz);
   signs.update(world, p.x, p.z, origin.x, origin.z, now);
+  directions.update(world, p.x, p.z, origin.x, origin.z, now);
   sound.update({
     spec: car.spec,
     speed: mode === 'drive' && !paused ? car.speed : 0,

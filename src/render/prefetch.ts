@@ -3,7 +3,7 @@ import { junctionShape } from '../world/junctionGeometry';
 import type { World } from '../world/world';
 
 /** Jak daleko przed pojazdem przygotowujemy dane (m). */
-const LOOK_AHEAD = 1500;
+const LOOK_AHEAD = 2500;
 /** Budżet czasu na klatkę (ms): po jego przekroczeniu kolejne zadania czekają na następną klatkę. */
 const FRAME_BUDGET = 3;
 
@@ -32,8 +32,10 @@ export class Prefetcher {
       this.lastKey = key;
       this.plan(world, I, J);
     }
+    // Przy długiej kolejce (wjazd w nowy obszar) budżet rośnie, żeby zdążyć przed autem.
+    const budget = FRAME_BUDGET + Math.min(5, this.queue.length / 60);
     const start = performance.now();
-    while (this.queue.length > 0 && performance.now() - start < FRAME_BUDGET) this.queue.shift()!();
+    while (this.queue.length > 0 && performance.now() - start < budget) this.queue.shift()!();
   }
 
   get pending(): number {
