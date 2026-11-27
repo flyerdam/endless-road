@@ -35,7 +35,7 @@ describe('zapis gry', () => {
 
   it('wpisy dziennika bez wersji należą do generatora 1', () => {
     const d = { id: 't', name: 'A', kind: 'wieś', x: 0, z: 0, km: 0, at: 0 };
-    expect(isCurrentDiscovery(d)).toBe(GENERATOR_VERSION === 1);
+    expect(isCurrentDiscovery(d)).toBe((GENERATOR_VERSION as number) === 1);
     expect(isCurrentDiscovery({ ...d, generator: GENERATOR_VERSION })).toBe(true);
     expect(isCurrentDiscovery({ ...d, generator: GENERATOR_VERSION + 1 })).toBe(false);
   });

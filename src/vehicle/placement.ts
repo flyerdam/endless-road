@@ -47,7 +47,7 @@ export function nearestRoadPose(world: World, x: number, z: number, yaw?: number
   let best: RoadEdge | null = null;
   let bestK = 0;
   let bestD = Infinity;
-  for (const e of world.roads.edgesAround(I, J, 1)) {
+  for (const e of world.roads.edgesAround(I, J)) {
     if (e.maxX < x - bestD || e.minX > x + bestD || e.maxZ < z - bestD || e.minZ > z + bestD) continue;
     for (let k = 0; k < e.count; k++) {
       const dx = e.xs[k]! - x;
@@ -72,17 +72,18 @@ export function nearestRoadPose(world: World, x: number, z: number, yaw?: number
   return poseOnEdge(world, best, bestK, dir);
 }
 
-/** Pozycja startowa świata: środek odcinka autostrady najbliższej (0, 0). */
+/** Pozycja startowa świata: autostrada wychodząca z dużego miasta najbliżej (0, 0). */
 export function spawnPose(world: World): Pose {
-  const grid = world.roads.grid;
-  for (let d = 0; d < 12; d++) {
-    for (const j of d === 0 ? [0] : [d, -d]) {
-      if (!grid.isHighwayRow(j)) continue;
-      const e = world.roads.edgesOfNode(0, j).find((x) => x.kind === 'highway' && x.a.j === x.b.j);
-      if (e) return poseOnEdge(world, e, Math.floor(e.count / 2), 1);
-    }
+  const [i, j] = world.roads.grid.metro(0, 0);
+  const e = world.roads.edgesOfNode(i, j).find((x) => x.kind === 'highway');
+  if (e) {
+    // Kawałek za miastem, w stronę od niego.
+    const fromA = e.a.i === i && e.a.j === j;
+    const k = Math.floor(e.count * (fromA ? 0.3 : 0.7));
+    return poseOnEdge(world, e, k, fromA ? 1 : -1);
   }
-  return nearestRoadPose(world, 0, 0) ?? { x: 0, z: 0, yaw: 0 };
+  const n = world.roads.grid.node(i, j);
+  return nearestRoadPose(world, n.x, n.z) ?? { x: n.x, z: n.z, yaw: 0 };
 }
 
 /** Wyjazd ze skrzyżowania (i, j) wybraną drogą, najchętniej autostradą. */

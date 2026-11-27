@@ -43,7 +43,7 @@ describe('powierzchnia terenu', () => {
 });
 
 describe('zapytanie o drogę', () => {
-  const e = world.roads.edgesAround(0, 0, 2).find((x) => x.kind === 'highway')!;
+  const e = world.roads.edgesOfNode(...world.roads.grid.metro(0, 0)).find((x) => x.kind === 'highway')!;
   const k = Math.floor(e.count / 2);
   const tx = e.xs[k + 1]! - e.xs[k]!;
   const tz = e.zs[k + 1]! - e.zs[k]!;
@@ -169,7 +169,7 @@ describe('jazda po prawdziwej autostradzie', () => {
   });
 
   it('bariera w pasie rozdziału nie daje się przejechać', () => {
-    const e = world.roads.edgesAround(0, 0, 2).find((x) => x.kind === 'highway' && x.count > 200)!;
+    const e = world.roads.edgesOfNode(...world.roads.grid.metro(0, 0)).find((x) => x.kind === 'highway' && x.count > 200)!;
     const pose = poseOnEdge(world, e, Math.floor(e.count / 2), 1);
     const car = new Vehicle(CAR);
     car.place(pose.x, pose.z, pose.yaw, ground);

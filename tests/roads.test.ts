@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { hashN, seedFromString } from '../src/core/hash';
 import { CHUNK_SIZE, REGION_SIZE } from '../src/world/constants';
-import { MIN_ROAD_Y } from '../src/world/regions';
+import { MID, MIN_ROAD_Y } from '../src/world/regions';
 import { meshHeightAt } from '../src/world/chunkGeometry';
 import { buildRoadGeometry } from '../src/world/roadGeometry';
-import { ROAD_SPECS, SAMPLE_SPACING } from '../src/world/roads';
+import { ROAD_SPECS, SAMPLE_SPACING, type RoadEdge } from '../src/world/roads';
 import { createWorld } from '../src/world/world';
 
 const world = createWorld(seedFromString('mazury'));
@@ -48,19 +48,115 @@ describe('sieć regionów', () => {
     for (let j = -10; j < 10; j++) for (let i = -10; i < 10; i++) expect(seen.has(key(i, j)), key(i, j)).toBe(true);
   });
 
-  it('w każdym paśmie 6 wierszy i 5 kolumn jest autostrada', () => {
-    for (let s = -60; s < 60; s++) {
-      expect([0, 1, 2, 3, 4, 5].some((d) => grid.isHighwayRow(s * 6 + d))).toBe(true);
-      expect([0, 1, 2, 3, 4].some((d) => grid.isHighwayCol(s * 5 + d))).toBe(true);
+  it('w każdej makrokomórce jest jedno duże miasto, a w każdej komórce MID jedno miasto', () => {
+    let metros = 0;
+    for (let j = -20; j < 20; j++) for (let i = -20; i < 20; i++) if (grid.tier(i, j) === 'metro') metros++;
+    // Okno 40 × 40 komórek to 4 × 4 makrokomórki.
+    expect(metros).toBe(16);
+    for (let MJ = -4; MJ < 4; MJ++) {
+      for (let MI = -4; MI < 4; MI++) {
+        const [i, j] = grid.midRep(MI, MJ);
+        expect(Math.floor(i / MID)).toBe(MI);
+        expect(Math.floor(j / MID)).toBe(MJ);
+        expect(['metro', 'city', 'town']).toContain(grid.tier(i, j));
+      }
     }
   });
 
-  it('przekątne w jednym bloku się nie krzyżują', () => {
-    for (let j = -20; j <= 20; j++) {
-      for (let i = -20; i <= 20; i++) {
-        const d1 = grid.links(i, j).some((l) => l.i === i + 1 && l.j === j + 1);
-        const d2 = grid.links(i + 1, j).some((l) => l.i === i && l.j === j + 1);
-        expect(d1 && d2).toBe(false);
+  it('duże miasta leżą co kilkadziesiąt km i każde ma autostradę', () => {
+    for (let MJ = -3; MJ <= 3; MJ++) {
+      for (let MI = -3; MI <= 3; MI++) {
+        const [i, j] = grid.metro(MI, MJ);
+        const a = grid.node(i, j);
+        expect(grid.links(i, j).some((l) => l.kind === 'highway'), `${i},${j}`).toBe(true);
+        const [ni, nj] = grid.metro(MI + 1, MJ);
+        const b = grid.node(ni, nj);
+        const km = Math.sqrt((a.x - b.x) ** 2 + (a.z - b.z) ** 2) / 1000;
+        expect(km).toBeGreaterThan(15);
+        expect(km).toBeLessThan(70);
+      }
+    }
+  });
+
+  it('autostrady łączą duże miasta w jedną sieć', () => {
+    const start = grid.metro(0, 0);
+    const seen = new Set([key(...start)]);
+    const queue: [number, number][] = [start];
+    const LIMIT = 45;
+    while (queue.length) {
+      const [i, j] = queue.shift()!;
+      for (const l of grid.links(i, j)) {
+        if (l.kind !== 'highway' || Math.abs(l.i) > LIMIT || Math.abs(l.j) > LIMIT) continue;
+        const k = key(l.i, l.j);
+        if (!seen.has(k)) {
+          seen.add(k);
+          queue.push([l.i, l.j]);
+        }
+      }
+    }
+    for (let MJ = -1; MJ <= 1; MJ++) for (let MI = -1; MI <= 1; MI++) expect(seen.has(key(...grid.metro(MI, MJ))), `${MI},${MJ}`).toBe(true);
+  });
+
+  it('drogi sieci nie przecinają się poza węzłami (cięciwy grafu są planarne)', () => {
+    const segs: [number, number, number, number, string, string][] = [];
+    for (let j = -8; j <= 8; j++) {
+      for (let i = -8; i <= 8; i++) {
+        const a = grid.node(i, j);
+        for (const l of grid.links(i, j)) {
+          if (l.j < j || (l.j === j && l.i < i)) continue;
+          const b = grid.node(l.i, l.j);
+          segs.push([a.x, a.z, b.x, b.z, key(i, j), key(l.i, l.j)]);
+        }
+      }
+    }
+    const cross = (p: readonly (number | string)[], q: readonly (number | string)[]) => {
+      const n = (v: number | string | undefined) => v as number;
+      const d = (ax: number, az: number, bx: number, bz: number, cx: number, cz: number) => (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+      const d1 = d(n(p[0]), n(p[1]), n(p[2]), n(p[3]), n(q[0]), n(q[1]));
+      const d2 = d(n(p[0]), n(p[1]), n(p[2]), n(p[3]), n(q[2]), n(q[3]));
+      const d3 = d(n(q[0]), n(q[1]), n(q[2]), n(q[3]), n(p[0]), n(p[1]));
+      const d4 = d(n(q[0]), n(q[1]), n(q[2]), n(q[3]), n(p[2]), n(p[3]));
+      return d1 * d2 < 0 && d3 * d4 < 0;
+    };
+    let crossings = 0;
+    for (let a = 0; a < segs.length; a++) {
+      for (let b = a + 1; b < segs.length; b++) {
+        const p = segs[a]!;
+        const q = segs[b]!;
+        if (p[4] === q[4] || p[4] === q[5] || p[5] === q[4] || p[5] === q[5]) continue;
+        if (cross(p, q)) crossings++;
+      }
+    }
+    expect(crossings).toBe(0);
+  });
+
+  it('klasy dróg mają sensowne proporcje', () => {
+    const count = { highway: 0, national: 0, regional: 0 };
+    for (let j = -10; j <= 10; j++) for (let i = -10; i <= 10; i++) for (const l of grid.links(i, j)) count[l.kind]++;
+    const all = count.highway + count.national + count.regional;
+    expect(count.highway / all).toBeGreaterThan(0.04);
+    expect(count.highway / all).toBeLessThan(0.25);
+    expect(count.national / all).toBeGreaterThan(0.1);
+    expect(count.regional / all).toBeGreaterThan(0.35);
+  });
+
+  it('edgesAround zawiera każdą drogę, która przechodzi przez region', () => {
+    for (const [I, J] of [
+      [0, 0],
+      [3, -2],
+      [-5, 4],
+    ] as const) {
+      const near = new Set(world.roads.edgesAround(I, J).map((e) => e.id));
+      const wide = new Map<string, RoadEdge>();
+      for (let j = J - 3; j <= J + 3; j++) for (let i = I - 3; i <= I + 3; i++) for (const e of world.roads.edgesOfNode(i, j)) wide.set(e.id, e);
+      for (const e of wide.values()) {
+        let touches = false;
+        for (let k = 0; k < e.count && !touches; k++) {
+          const x = e.xs[k]! / REGION_SIZE;
+          const z = e.zs[k]! / REGION_SIZE;
+          touches = x >= I - 0.02 && x <= I + 1.02 && z >= J - 0.02 && z <= J + 1.02;
+        }
+        if (touches) expect(near.has(e.id), `${I},${J}: ${e.id}`).toBe(true);
       }
     }
   });
@@ -78,7 +174,7 @@ describe('sieć regionów', () => {
 });
 
 describe('drogi', () => {
-  const edges = world.roads.edgesAround(0, 0, 2);
+  const edges = world.roads.edgesAround(0, 0);
 
   it('zaczynają się i kończą w węzłach, na wysokości skrzyżowań', () => {
     for (const e of edges) {
@@ -97,11 +193,12 @@ describe('drogi', () => {
         expect(e.ss[k]! - e.ss[k - 1]!).toBeLessThan(SAMPLE_SPACING * 2);
         expect(e.ys[k]).toBeGreaterThanOrEqual(MIN_ROAD_Y);
       }
-      const margin = 0.2 * REGION_SIZE;
-      expect(e.minX).toBeGreaterThan(Math.min(e.a.i, e.b.i) * REGION_SIZE - margin);
-      expect(e.maxX).toBeLessThan((Math.max(e.a.i, e.b.i) + 1) * REGION_SIZE + margin);
-      expect(e.minZ).toBeGreaterThan(Math.min(e.a.j, e.b.j) * REGION_SIZE - margin);
-      expect(e.maxZ).toBeLessThan((Math.max(e.a.j, e.b.j) + 1) * REGION_SIZE + margin);
+      // Droga trzyma się cięciwy między węzłami.
+      const margin = 400;
+      expect(e.minX).toBeGreaterThan(Math.min(e.a.x, e.b.x) - margin);
+      expect(e.maxX).toBeLessThan(Math.max(e.a.x, e.b.x) + margin);
+      expect(e.minZ).toBeGreaterThan(Math.min(e.a.z, e.b.z) - margin);
+      expect(e.maxZ).toBeLessThan(Math.max(e.a.z, e.b.z) + margin);
     }
   });
 
@@ -147,7 +244,7 @@ describe('drogi', () => {
   });
 
   it('geometria jezdni powstaje tylko tam, gdzie są drogi', () => {
-    const e = edges.find((x) => x.kind === 'highway')!;
+    const e = world.roads.edgesOfNode(...grid.metro(0, 0)).find((x) => x.kind === 'highway')!;
     const mid = Math.floor(e.count / 2);
     const g = buildRoadGeometry(world, Math.floor(e.xs[mid]! / CHUNK_SIZE), Math.floor(e.zs[mid]! / CHUNK_SIZE), 0);
     expect(g.vertexCount).toBeGreaterThan(0);
@@ -162,7 +259,7 @@ describe('drogi', () => {
     for (let lod = 0; lod < 3; lod++) {
       const ground = (x: number, z: number) => meshHeightAt((px, pz) => world.heightAt(px, pz, lod), x, z, lod);
       let worst = -Infinity;
-      for (const e of world.roads.edgesAround(0, 0, 1)) {
+      for (const e of world.roads.edgesAround(0, 0)) {
         const hw = ROAD_SPECS[e.kind].halfWidth;
         const trimA = world.roads.junctionRadius(e.a.i, e.a.j) * 0.85;
         const trimB = e.length - world.roads.junctionRadius(e.b.i, e.b.j) * 0.85;

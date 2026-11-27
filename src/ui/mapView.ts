@@ -1,6 +1,10 @@
 import type { Discovery } from '../save';
 import { REGION_SIZE } from '../world/constants';
+import { EDGE_REACH } from '../world/regions';
 import type { World } from '../world/world';
+
+const ROAD_COLOR = { highway: '#e0702c', national: '#e3b23c', regional: '#7d7f84' } as const;
+const ROAD_WIDTH = { highway: 3.2, national: 2.2, regional: 1.3 } as const;
 
 export type MapMode = 'off' | 'mini' | 'full';
 
@@ -88,14 +92,14 @@ export class MapView {
     const R = Math.min(6, Math.ceil((radius * Math.max(W, H)) / Math.min(W, H)) + 1);
 
     // Drogi sieci.
-    const edges = world.roads.edgesAround(I, J, R);
+    const edges = world.roads.edgesAround(I, J, R + EDGE_REACH);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    for (const pass of ['national', 'highway'] as const) {
+    for (const pass of ['regional', 'national', 'highway'] as const) {
       for (const e of edges) {
         if (e.kind !== pass) continue;
-        ctx.strokeStyle = pass === 'highway' ? '#e08a2c' : '#7d7f84';
-        ctx.lineWidth = pass === 'highway' ? 3 : 1.6;
+        ctx.strokeStyle = ROAD_COLOR[pass];
+        ctx.lineWidth = ROAD_WIDTH[pass];
         ctx.beginPath();
         ctx.moveTo(toX(e.xs[0]!), toY(e.zs[0]!));
         for (let k = 8; k < e.count; k += 8) ctx.lineTo(toX(e.xs[k]!), toY(e.zs[k]!));
@@ -139,13 +143,15 @@ export class MapView {
         const x = toX(n.x);
         const y = toY(n.z);
         if (x < -40 || x > W + 40 || y < -20 || y > H + 20) continue;
-        const r = Math.max(3, world.settlements.townRadius(i, j) * scale);
-        ctx.fillStyle = 'rgba(204, 120, 92, 0.4)';
+        const tier = world.roads.grid.tier(i, j);
+        const big = tier === 'metro' || tier === 'city';
+        const r = Math.max(big ? 5 : 3, world.settlements.townRadius(i, j) * scale);
+        ctx.fillStyle = big ? 'rgba(190, 96, 70, 0.55)' : 'rgba(204, 120, 92, 0.4)';
         ctx.beginPath();
         ctx.arc(x, y, r, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = '#2f3a40';
-        ctx.font = '600 11px system-ui, sans-serif';
+        ctx.font = tier === 'metro' ? '700 14px system-ui, sans-serif' : big ? '600 12px system-ui, sans-serif' : '500 10px system-ui, sans-serif';
         ctx.fillText(world.settlements.townName(i, j), x, y - r - 3);
       }
     }

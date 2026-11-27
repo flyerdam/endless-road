@@ -396,6 +396,15 @@ Cel: świat, który z lotu ptaka i zza kierownicy przypomina prawdziwą sieć os
 
 Kolejność: 2.1 i 2.2 (widać od razu na mapie), 2.3, 2.4, 2.5, 2.6, potem 2.7. Każdy krok to osobna wersja generatora i osobne wdrożenie.
 
+**Stan (27.11.2026): 2.1 i 2.2 gotowe (generator v2).**
+- Każda komórka 4 km ma jeden węzeł przesunięty nawet o 40% komórki, więc węzły nie tworzą kraty. Duże miasto przypada na makrokomórkę 40 km (odstępy ok. 20–60 km), miasto średnie albo większe miasteczko na komórkę 20 km. Pozostałe węzły to w ok. 28% miasteczka, a reszta to wsie.
+- Graf bazowy to graf Gabriela węzłów, planarny. Autostrady (RNG dużych miast) i drogi krajowe (RNG miast) to najtańsze ścieżki A\* po tym grafie w korytarzu wokół odcinka miasto–miasto; koszt rośnie z nachyleniem i wodą. Drogi wojewódzkie to krawędzie RNG wszystkich węzłów. Test sprawdza, że cięciwy dróg się nie krzyżują.
+- Nowa klasa drogi: wojewódzka (DW, węższa). Numery A i DK należą do całej trasy, więc nie zmieniają się na kolejnych odcinkach.
+- Miasta są większe (duże miasto ma promień 1,1–1,6 km i dwa poziomy ulic) i mają strefy przemysłowe na wylotach. Wzdłuż autostrad nie ma zabudowy ani zjazdów.
+- Strona `/network.html` pokazuje sieć z góry (seed, x, z, km w adresie).
+- Koszt: pierwsze wyliczenie okolicy to ok. 0,35–0,45 s na wątek. W czasie jazdy trasy liczą się z wyprzedzeniem w małych kawałkach; symulacja przejazdu 40 km dała jedną klatkę 37 ms.
+- Tymczasowo, do kolejnych kroków: autostrady przecinają inne drogi w poziomie na placach skrzyżowań (2.6), ulice miast to wciąż „rybia ość” od dróg (2.4), a kształt dróg między węzłami jest jeszcze z MVP (2.3).
+
 **Gotowe gdy:** co kilkadziesiąt km jest duże miasto z ulicami, osiedlami i strefą przemysłową. Drogi krajowe kluczą w górach. Na autostradzie nie ma żadnego skrzyżowania w poziomie. Każde skrzyżowanie drogi krajowej ma pełną geometrię.
 
 ### Etap 3 — Planowanie trasy

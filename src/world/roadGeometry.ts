@@ -7,6 +7,7 @@ import type { World } from './world';
 
 const ASPHALT_HIGHWAY: Rgb = [74, 77, 82];
 const ASPHALT_NATIONAL: Rgb = [88, 90, 94];
+const ASPHALT_REGIONAL: Rgb = [94, 95, 97];
 const ASPHALT_LOCAL: Rgb = [100, 100, 101];
 const SHOULDER: Rgb = [116, 116, 111];
 const LINE: Rgb = [234, 234, 226];
@@ -48,6 +49,17 @@ const NATIONAL_STRIPS: Strip[] = [
   { from: 3.55, to: 4.5, color: SHOULDER },
 ];
 
+/** Droga wojewódzka: węższa, bez szerokiego pobocza. */
+const REGIONAL_STRIPS: Strip[] = [
+  { from: -3.75, to: -3.15, color: SHOULDER },
+  { from: -3.15, to: -3.0, color: LINE },
+  { from: -3.0, to: -0.075, color: ASPHALT_REGIONAL },
+  { from: -0.075, to: 0.075, color: ASPHALT_REGIONAL, dash: LINE },
+  { from: 0.075, to: 3.0, color: ASPHALT_REGIONAL },
+  { from: 3.0, to: 3.15, color: LINE },
+  { from: 3.15, to: 3.75, color: SHOULDER },
+];
+
 const LOCAL_STRIPS: Strip[] = [{ from: -3, to: 3, color: ASPHALT_LOCAL }];
 
 const FAR_STRIPS: Record<RoadKind, Strip[]> = {
@@ -57,12 +69,14 @@ const FAR_STRIPS: Record<RoadKind, Strip[]> = {
     { from: 2, to: 11.5, color: ASPHALT_HIGHWAY },
   ],
   national: [{ from: -4.5, to: 4.5, color: ASPHALT_NATIONAL }],
+  regional: [{ from: -3.75, to: 3.75, color: ASPHALT_REGIONAL }],
   local: LOCAL_STRIPS,
 };
 
 const NEAR_STRIPS: Record<RoadKind, Strip[]> = {
   highway: HIGHWAY_STRIPS,
   national: NATIONAL_STRIPS,
+  regional: REGIONAL_STRIPS,
   local: LOCAL_STRIPS,
 };
 

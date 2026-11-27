@@ -41,6 +41,10 @@ Repozytorium podłączone do Netlify buduje się samo według `netlify.toml`: na
 
 Ręcznie (Netlify CLI): `npm run build`, a potem `netlify deploy --prod --dir dist`.
 
+## Podgląd sieci dróg
+
+Strona `/network.html` rysuje sieć z góry: autostrady, drogi krajowe i wojewódzkie, miejscowości według wielkości, wodę i góry. Parametry adresu: `seed`, `x`, `z` (środek w metrach) i `km` (szerokość widoku). Przeciąganie przesuwa widok, kółko myszy przybliża, a przy zbliżeniu poniżej 30 km widać też ulice.
+
 ## Sprawdzenie determinizmu w przeglądarce
 
 Strona `/?check=determinism` liczy odcisk świata (hash geometrii kilku chunków) i porównuje go z wartością zamrożoną w testach. Każda przeglądarka (Chrome, Firefox, Safari) powinna pokazać „zgodny”. Inny wynik oznacza, że ta przeglądarka liczy inny świat.
@@ -48,7 +52,7 @@ Strona `/?check=determinism` liczy odcisk świata (hash geometrii kilku chunków
 ## Jak to działa (w skrócie)
 
 - `src/core`: hashe, PRNG i szum bez trygonometrii, czyli wspólna, deterministyczna podstawa.
-- `src/world`: teren, sieć dróg (regiony, autostrady, drogi krajowe), ulice, osady, budynki, drzewa, nazwy. Czyste funkcje współrzędnych i seeda; działają w workerach i na wątku głównym.
+- `src/world`: teren, sieć dróg (hierarchia miast, graf Gabriela i RNG, trasy A\* autostrad i dróg krajowych, drogi wojewódzkie), ulice, osady, budynki, drzewa, nazwy. Czyste funkcje współrzędnych i seeda; działają w workerach i na wątku głównym.
 - `src/worker`: generacja chunków (teren, drogi, obiekty) i przekazanie gotowych buforów.
 - `src/render`: streaming chunków z LOD i floating origin, kamery, modele pojazdów, niebo, dzień i noc.
 - `src/vehicle`: model jazdy, cruise, pozycja w grafie dróg.

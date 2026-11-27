@@ -218,7 +218,7 @@ export class RouteTracker {
     let best: RoadEdge | null = null;
     let bestK = 0;
     let bestD = 40;
-    for (const e of world.roads.edgesAround(I, J, 1)) {
+    for (const e of world.roads.edgesAround(I, J)) {
       if (x < e.minX - bestD || x > e.maxX + bestD || z < e.minZ - bestD || z > e.maxZ + bestD) continue;
       for (let k = 0; k < e.count; k++) {
         const dx = e.xs[k]! - x;

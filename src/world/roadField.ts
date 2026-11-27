@@ -16,8 +16,8 @@ const PAD_EMBANKMENT = 25;
 const CORE_EXTRA = LOD_RESOLUTION.map((res) => (CHUNK_SIZE / res) * 1.4143 + 0.5);
 const MAX_CORE_EXTRA = Math.max(...CORE_EXTRA);
 
-const KIND_CODE = { national: 0, highway: 1, junction: 2, local: 3 } as const;
-const KIND_OF_CODE = ['national', 'highway', 'junction', 'local'] as const;
+const KIND_CODE = { national: 0, highway: 1, junction: 2, local: 3, regional: 4 } as const;
+const KIND_OF_CODE = ['national', 'highway', 'junction', 'local', 'regional'] as const;
 
 export type RoadHitKind = RoadKind | 'junction';
 

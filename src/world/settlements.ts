@@ -2,7 +2,8 @@ import { BoundedCache } from '../core/cache';
 import { hashN, subSeed, toUnitFloat } from '../core/hash';
 import { Rng } from '../core/prng';
 import { factoryName, placeName } from './names';
-import { MIN_ROAD_Y, type RegionNode } from './regions';
+import { REGION_SIZE } from './constants';
+import { MIN_ROAD_Y, type RegionNode, type SettlementTier } from './regions';
 import { clampGrade, ROAD_SPECS, sampleHermite, smooth, type RoadEdge, type RoadNetwork } from './roads';
 import { WATER_LEVEL, type Terrain } from './terrain';
 
@@ -26,6 +27,8 @@ export interface Frontage {
 export interface Settlement {
   id: string;
   kind: SettlementKind;
+  /** Wielkość miejscowości w węźle sieci (duże miasto, miasto, miasteczko, wieś); null poza węzłami. */
+  tier: SettlementTier | null;
   name: string;
   seed: number;
   x: number;
@@ -78,6 +81,22 @@ export function pointAt(e: RoadEdge, s: number): RoadPoint {
   };
 }
 
+/** Promień miejscowości w węźle według wielkości (od–do, m). */
+const TIER_RADIUS: Record<SettlementTier, [number, number]> = {
+  metro: [1100, 1600],
+  city: [550, 800],
+  town: [220, 420],
+  village: [110, 200],
+};
+
+/** Liczba głównych ulic miejscowości w węźle (od–do). */
+const TIER_STREETS: Record<SettlementTier, [number, number]> = {
+  metro: [16, 22],
+  city: [8, 11],
+  town: [2, 5],
+  village: [0, 2],
+};
+
 /** Odstęp ulicy od innych dróg (poza drogą, z której wychodzi), m poza ich krawędzią. */
 const STREET_CLEARANCE = 14;
 const MIN_STREET = 50;
@@ -96,11 +115,11 @@ export class SettlementLayer {
     this.seed = subSeed(terrain.seed, 'settlements');
   }
 
-  /** Promień miasteczka w węźle (i, j): tani, bez budowania ulic. */
+  /** Promień miejscowości w węźle (i, j): tani, bez budowania ulic. */
   townRadius(i: number, j: number): number {
     const u = toUnitFloat(hashN(this.seed, i, j, 1));
-    const onHighway = this.roads.grid.links(i, j).some((l) => l.kind === 'highway');
-    return (200 + 300 * u) * (onHighway ? 1.2 : 1);
+    const [lo, hi] = TIER_RADIUS[this.roads.grid.tier(i, j)];
+    return lo + (hi - lo) * u;
   }
 
   /** Sama nazwa miasteczka w węźle (i, j): tania, bez budowania ulic (mapa). */
@@ -123,7 +142,7 @@ export class SettlementLayer {
     return this.windows.getOrCreate(`${I},${J}`, () => {
       const out: Settlement[] = [];
       for (let j = J - 1; j <= J + 1; j++) for (let i = I - 1; i <= I + 1; i++) out.push(this.town(i, j));
-      for (const e of this.roads.edgesAround(I, J, 1)) out.push(...this.onEdge(e));
+      for (const e of this.roads.edgesAround(I, J)) out.push(...this.onEdge(e));
       return out;
     });
   }
@@ -135,16 +154,19 @@ export class SettlementLayer {
 
   private buildTown(i: number, j: number): Settlement {
     const node = this.roads.grid.node(i, j);
+    const tier = this.roads.grid.tier(i, j);
     const radius = this.townRadius(i, j);
     const seed = hashN(this.seed, i, j, 2);
     const rng = new Rng(seed);
     const id = `t${i},${j}`;
     const edges = this.roads.edgesOfNode(i, j);
     const jr = this.roads.junctionRadius(i, j);
-    const avoid = this.roads.edgesAround(i, j, 1);
+    const avoid = this.roads.edgesAround(i, j);
 
+    // Wzdłuż autostrady nie stoją domy i nie odchodzą od niej ulice.
+    const hosts = edges.filter((e) => e.kind !== 'highway');
     const frontages: Frontage[] = [];
-    for (const e of edges) {
+    for (const e of hosts) {
       const fromA = e.a.i === i && e.a.j === j;
       const reach = Math.min(radius, e.length * 0.45);
       if (fromA) frontages.push({ edge: e, s0: e.trimA + 14, s1: reach });
@@ -152,9 +174,10 @@ export class SettlementLayer {
     }
 
     const streets: RoadEdge[] = [];
-    const count = 2 + rng.int(0, 3) + (radius > 380 ? 2 : 0);
+    const [cLo, cHi] = TIER_STREETS[tier];
+    const count = hosts.length ? rng.int(cLo, cHi) : 0;
     for (let t = 0; t < count; t++) {
-      const e = rng.pick(edges);
+      const e = rng.pick(hosts);
       const fromA = e.a.i === i && e.a.j === j;
       const far = Math.max(jr + 45, Math.min(radius * 0.8, e.length * 0.4));
       const d = rng.range(jr + 40, far);
@@ -170,11 +193,32 @@ export class SettlementLayer {
       );
       if (street) streets.push(street);
     }
+    // W mieście od głównych ulic odchodzą boczne (tymczasowo, do generatora ulic z etapu 2.4).
+    if (tier === 'metro' || tier === 'city') {
+      const main = streets.slice();
+      const side = rng.int(main.length, main.length * (tier === 'metro' ? 3 : 2));
+      for (let t = 0; t < side && main.length; t++) {
+        const host = rng.pick(main);
+        if (host.length < 140) continue;
+        const street = this.buildStreet(
+          `${id}/b${t}`,
+          host,
+          rng.range(70, host.length - 50),
+          rng.chance(0.5) ? 1 : -1,
+          rng.range(120, Math.min(420, radius * 0.5)),
+          rng.range(-0.15, 0.15),
+          [...avoid, ...streets],
+          rng.nextUint32(),
+        );
+        if (street) streets.push(street);
+      }
+    }
     for (const st of streets) frontages.push({ edge: st, s0: st.trimA + 6, s1: st.length - 4 });
 
     return this.finish({
       id,
-      kind: 'town',
+      kind: tier === 'village' ? 'village' : 'town',
+      tier,
       name: placeName(hashN(this.seed, i, j, 3)),
       seed,
       x: node.x,
@@ -192,7 +236,7 @@ export class SettlementLayer {
     const seed = hashN(this.seed, e.a.i, e.a.j, e.b.i, e.b.j);
     const rng = new Rng(seed);
     const out: Settlement[] = [];
-    const avoid = this.roads.edgesAround(Math.floor((e.a.i + e.b.i) / 2), Math.floor((e.a.j + e.b.j) / 2), 1);
+    const avoid = this.avoidAlong(e);
     const sMin = this.townRadius(e.a.i, e.a.j) + 150;
     const sMax = e.length - this.townRadius(e.b.i, e.b.j) - 150;
     /** Zajęte odcinki drogi: [s, promień]. */
@@ -200,10 +244,10 @@ export class SettlementLayer {
     const free = (s: number, r: number) => s - r > sMin && s + r < sMax && taken.every(([t, tr]) => Math.abs(s - t) > r + tr + 150);
     const hw = ROAD_SPECS[e.kind].halfWidth;
 
-    // Wsie: tylko przy drogach krajowych.
-    if (e.kind === 'national') {
-      const roll = rng.float();
-      const count = roll < 0.35 ? 0 : roll < 0.85 ? 1 : 2;
+    // Wsie: przy drogach krajowych i wojewódzkich, liczba zależna od długości.
+    if (e.kind === 'national' || e.kind === 'regional') {
+      const roll = rng.float() * (e.length / 4000);
+      const count = roll < 0.3 ? 0 : roll < 0.8 ? 1 : roll < 1.4 ? 2 : 3;
       for (let v = 0; v < count; v++) {
         const r = rng.range(110, 230);
         const s = rng.range(sMin + r, Math.max(sMin + r, sMax - r));
@@ -232,6 +276,7 @@ export class SettlementLayer {
           this.finish({
             id,
             kind: 'village',
+            tier: null,
             name: placeName(vSeed),
             seed: vSeed,
             x: p.x,
@@ -246,40 +291,55 @@ export class SettlementLayer {
       }
     }
 
-    // Zakład z drogą dojazdową i działką.
-    if (rng.chance(e.kind === 'national' ? 0.35 : 0.2)) {
-      const s = rng.range(sMin, Math.max(sMin, sMax));
-      const side = rng.chance(0.5) ? 1 : -1;
-      const fSeed = rng.nextUint32();
-      const lotDepth = 45;
-      if (free(s, 80)) {
-        const drive = this.buildStreet(`f${e.id}`, e, s, side, rng.range(60, 100), 0, avoid, fSeed, lotDepth * 2 + 10);
-        if (drive) {
-          taken.push([s, 80]);
-          const end = pointAt(drive, drive.length);
-          const lx = end.x + end.tx * lotDepth;
-          const lz = end.z + end.tz * lotDepth;
-          out.push(
-            this.finish({
-              id: `f${e.id}`,
-              kind: 'factory',
-              name: factoryName(fSeed),
-              seed: fSeed,
-              x: lx,
-              z: lz,
-              y: end.y,
-              radius: 70,
-              frontages: [],
-              streets: [drive],
-              lot: { x: lx, z: lz, ux: end.tx, uz: end.tz },
-            }),
-          );
-        }
+    // Zakłady z drogą dojazdową i działką: pojedyncze przy drodze, a przy
+    // miastach całe strefy przemysłowe na wylotach.
+    const spots: number[] = [];
+    if (e.kind !== 'highway' && rng.chance(0.35)) spots.push(rng.range(sMin, Math.max(sMin, sMax)));
+    for (const [end, sign] of e.kind === 'highway' ? [] : [
+      [e.a, 1],
+      [e.b, -1],
+    ] as const) {
+      const tier = this.roads.grid.tier(end.i, end.j);
+      const n = tier === 'metro' ? rng.int(2, 4) : tier === 'city' ? rng.int(0, 2) : 0;
+      const r0 = this.townRadius(end.i, end.j);
+      for (let k = 0; k < n; k++) {
+        const d = r0 + rng.range(160, 800);
+        spots.push(sign > 0 ? d : e.length - d);
       }
     }
+    spots.forEach((s, idx) => {
+      const side = rng.chance(0.5) ? 1 : -1;
+      const fSeed = rng.nextUint32();
+      const driveLength = rng.range(60, 100);
+      const lotDepth = 45;
+      if (!free(s, 80)) return;
+      const id = `f${e.id}/${idx}`;
+      const drive = this.buildStreet(id, e, s, side, driveLength, 0, avoid, fSeed, lotDepth * 2 + 10);
+      if (!drive) return;
+      taken.push([s, 80]);
+      const end = pointAt(drive, drive.length);
+      const lx = end.x + end.tx * lotDepth;
+      const lz = end.z + end.tz * lotDepth;
+      out.push(
+        this.finish({
+          id,
+          kind: 'factory',
+          tier: null,
+          name: factoryName(fSeed),
+          seed: fSeed,
+          x: lx,
+          z: lz,
+          y: end.y,
+          radius: 70,
+          frontages: [],
+          streets: [drive],
+          lot: { x: lx, z: lz, ux: end.tx, uz: end.tz },
+        }),
+      );
+    });
 
-    // Gospodarstwa: zabudowania kawałek od drogi krajowej.
-    if (e.kind === 'national') {
+    // Gospodarstwa: zabudowania kawałek od drogi krajowej albo wojewódzkiej.
+    if (e.kind === 'national' || e.kind === 'regional') {
       const count = rng.int(0, 3);
       for (let f = 0; f < count; f++) {
         const s = rng.range(sMin, Math.max(sMin, sMax));
@@ -299,6 +359,7 @@ export class SettlementLayer {
           this.finish({
             id: `g${e.id}/${f}`,
             kind: 'farm',
+            tier: null,
             name: '',
             seed: fSeed,
             x,
@@ -313,6 +374,19 @@ export class SettlementLayer {
       }
     }
     return out;
+  }
+
+  /** Drogi, od których muszą trzymać się z daleka ulice osad przy krawędzi e. */
+  private avoidAlong(e: RoadEdge): RoadEdge[] {
+    const seen = new Map<string, RoadEdge>();
+    for (const [x, z] of [
+      [e.a.x, e.a.z],
+      [(e.a.x + e.b.x) / 2, (e.a.z + e.b.z) / 2],
+      [e.b.x, e.b.z],
+    ]) {
+      for (const o of this.roads.edgesAround(Math.floor(x! / REGION_SIZE), Math.floor(z! / REGION_SIZE))) seen.set(o.id, o);
+    }
+    return [...seen.values()];
   }
 
   /** Uzupełnia obszar osady na podstawie ulic i odcinków dróg. */
@@ -452,7 +526,7 @@ export class SettlementLayer {
     }
     const a: RegionNode = { i: NaN, j: NaN, x: xs[0]!, z: zs[0]!, y: ys[0]! };
     const b: RegionNode = { i: NaN, j: NaN, x: xs[n - 1]!, z: zs[n - 1]!, y: ys[n - 1]! };
-    return { id, kind: 'local', a, b, trimA: hostHalf, trimB: len, xs, zs, ys, ss, count: n, length: len, minX, maxX, minZ, maxZ };
+    return { id, kind: 'local', a, b, routes: [], trimA: hostHalf, trimB: len, xs, zs, ys, ss, count: n, length: len, minX, maxX, minZ, maxZ };
   }
 }
 
@@ -475,7 +549,7 @@ const KIND_LABEL: Record<SettlementKind, string> = { town: 'miasteczko', village
 
 /** Opis rodzaju osady do HUD („miasto”, „miasteczko”, „wieś”…). */
 export function settlementLabel(s: Settlement): string {
-  return s.kind === 'town' && s.radius > 420 ? 'miasto' : KIND_LABEL[s.kind];
+  return s.tier === 'metro' || s.tier === 'city' ? 'miasto' : KIND_LABEL[s.kind];
 }
 
 /** Nazwana miejscowość (miasteczko, wieś albo zakład), w której leży punkt, lub null. */

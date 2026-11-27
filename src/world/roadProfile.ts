@@ -10,6 +10,7 @@ import type { RoadKind } from './roads';
 export const LANE_OFFSETS: Record<RoadKind, readonly number[]> = {
   highway: [3.825, 7.325],
   national: [1.7375],
+  regional: [1.5375],
   local: [1.5],
 };
 

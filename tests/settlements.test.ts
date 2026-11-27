@@ -29,10 +29,29 @@ describe('nazwy', () => {
 });
 
 describe('osady', () => {
-  it('w każdym węźle jest miasteczko, a przy drogach wsie, zakłady i gospodarstwa', () => {
+  it('w każdym węźle jest miejscowość, a przy drogach wsie, zakłady i gospodarstwa', () => {
     const kinds = new Set(near.map((s) => s.kind));
     expect([...kinds].sort()).toEqual(['factory', 'farm', 'town', 'village']);
-    expect(near.filter((s) => s.kind === 'town')).toHaveLength(9);
+    expect(near.filter((s) => s.tier !== null)).toHaveLength(9);
+  });
+
+  it('wielkość miejscowości zależy od jej rangi', () => {
+    const grid = world.roads.grid;
+    const [mi, mj] = grid.metro(0, 0);
+    const metro = world.settlements.town(mi, mj);
+    expect(metro.tier).toBe('metro');
+    expect(metro.kind).toBe('town');
+    expect(metro.radius).toBeGreaterThan(1000);
+    expect(metro.streets.length).toBeGreaterThan(15);
+    for (let j = -4; j <= 4; j++) {
+      for (let i = -4; i <= 4; i++) {
+        const t = world.settlements.town(i, j);
+        if (t.tier === 'village') {
+          expect(t.kind).toBe('village');
+          expect(t.radius).toBeLessThan(metro.radius / 4);
+        }
+      }
+    }
   });
 
   it('są deterministyczne', () => {

@@ -7,8 +7,8 @@ const LOOK_AHEAD = 1500;
 const FRAME_BUDGET = 3;
 
 /**
- * Wyprzedzające liczenie danych świata na wątku głównym: drogi węzłów
- * i osady regionów, do których auto zaraz wjedzie. Bez tego pierwsze
+ * Wyprzedzające liczenie danych świata na wątku głównym: trasy sieci,
+ * drogi węzłów i osady regionów, do których auto zaraz wjedzie. Bez tego pierwsze
  * zapytanie (HUD, drogowskazy, cruise) liczyłoby wszystko naraz i klatka
  * trwałaby kilkadziesiąt ms. Tu każde zadanie jest małe (jeden węzeł albo
  * jedna droga), a na klatkę wykonujemy ich tyle, ile mieści się w budżecie.
@@ -41,13 +41,15 @@ export class Prefetcher {
 
   private plan(world: World, I: number, J: number) {
     const q: (() => void)[] = [];
+    // 0. Sieć szkieletowa (trasy autostrad i dróg krajowych) w drobnych kawałkach.
+    world.roads.grid.warmup(I, J, q);
     // 1. Drogi węzłów w oknie 5 × 5 (potrzebne dalej do wszystkiego).
     for (let j = J - 2; j <= J + 2; j++) for (let i = I - 2; i <= I + 2; i++) q.push(() => void world.roads.edgesOfNode(i, j));
     // 2. Miasteczka (ulice) w oknie 3 × 3 i nazwy dalszych (drogowskazy).
     for (let j = J - 1; j <= J + 1; j++) for (let i = I - 1; i <= I + 1; i++) q.push(() => void world.settlements.town(i, j));
     // 3. Wsie, zakłady i gospodarstwa przy drogach regionu, po jednej drodze na zadanie.
     q.push(() => {
-      for (const e of world.roads.edgesAround(I, J, 1)) this.queue.unshift(() => void world.settlements.onEdge(e));
+      for (const e of world.roads.edgesAround(I, J)) this.queue.unshift(() => void world.settlements.onEdge(e));
     });
     // 4. Na końcu złożenie okna (już tanie, bo części są w pamięci podręcznej).
     q.push(() => void world.settlements.around(I, J));

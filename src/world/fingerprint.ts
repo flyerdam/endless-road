@@ -1,5 +1,6 @@
 import { hashN, seedFromString } from '../core/hash';
 import { buildChunkGeometry } from './chunkGeometry';
+import { CHUNK_SIZE } from './constants';
 import { buildObjectGeometry } from './objectGeometry';
 import { buildRoadGeometry } from './roadGeometry';
 import { createWorld } from './world';
@@ -10,7 +11,7 @@ export const FINGERPRINT_SEED = 'mazury';
  * Oczekiwany odcisk (hex) dla FINGERPRINT_SEED. Zmienia się tylko razem
  * z GENERATOR_VERSION, czyli przy świadomej zmianie generatora.
  */
-export const EXPECTED_FINGERPRINT = '4bb4c712';
+export const EXPECTED_FINGERPRINT = 'e39d67ba';
 const CHUNKS: readonly [number, number, number][] = [
   [0, 0, 0],
   [3, -2, 0],
@@ -41,7 +42,28 @@ function mix(h: number, data: ArrayLike<number>, asFloat: boolean): number {
 export function worldFingerprint(seedText = FINGERPRINT_SEED): number {
   const world = createWorld(seedFromString(seedText));
   let h = 0;
-  for (const [cx, cz, lod] of CHUNKS) {
+  // Graf sieci dróg: klasy połączeń węzłów w oknie wokół (0, 0).
+  const grid = world.roads.grid;
+  const KIND = { highway: 1, national: 2, regional: 3 } as const;
+  for (let j = -4; j <= 4; j++) {
+    for (let i = -4; i <= 4; i++) {
+      const tier = grid.tier(i, j);
+      h = hashN(h, i, j, tier === 'metro' ? 4 : tier === 'city' ? 3 : tier === 'town' ? 2 : 1, ...grid.links(i, j).flatMap((l) => [l.i, l.j, KIND[l.kind]]));
+    }
+  }
+  // Oprócz stałych chunków także te, w których na pewno są drogi i zabudowa:
+  // duże miasto, środek autostrady wychodzącej z niego i węzeł (0, 0).
+  const [mi, mj] = grid.metro(0, 0);
+  const metro = grid.node(mi, mj);
+  const highway = world.roads.edgesOfNode(mi, mj).find((e) => e.kind === 'highway');
+  const node0 = grid.node(0, 0);
+  const chunkOf = (x: number, z: number): [number, number, number] => [Math.floor(x / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE), 0];
+  const chunks = [...CHUNKS, chunkOf(metro.x, metro.z), chunkOf(node0.x, node0.z)];
+  if (highway) {
+    const k = Math.floor(highway.count / 2);
+    chunks.push(chunkOf(highway.xs[k]!, highway.zs[k]!));
+  }
+  for (const [cx, cz, lod] of chunks) {
     const t = buildChunkGeometry(world, cx, cz, lod);
     const r = buildRoadGeometry(world, cx, cz, lod);
     const o = buildObjectGeometry(world, cx, cz, lod);
