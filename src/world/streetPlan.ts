@@ -1,7 +1,7 @@
 import { hashN, toUnitFloat } from '../core/hash';
 import type { Noise2D } from '../core/noise';
 import { MIN_ROAD_Y, type RegionNode, type SettlementTier } from './regions';
-import { limitGrade, ROAD_SPECS, sampleHermite, smooth, type RoadEdge } from './roads';
+import { limitGrade, onDeck, ROAD_SPECS, sampleHermite, smooth, type RoadEdge } from './roads';
 import { WATER_LEVEL, type Terrain } from './terrain';
 
 /**
@@ -98,6 +98,8 @@ interface Vertex {
   /** Droga sieci, na której leży węzeł (skrzyżowanie T), i połowa jej szerokości. */
   host: RoadEdge | null;
   hostHalf: number;
+  /** Miejsce węzła na drodze sieci (m od jej początku), gdy host != null. */
+  hs?: number;
   /** Plac skrzyżowania w centrum (też koniec ulicy, jak droga sieci). */
   plaza?: boolean;
 }
@@ -130,6 +132,10 @@ class RoadIndex {
     for (const e of roads) {
       if (e.maxX < x0 || e.minX > x1 || e.maxZ < z0 || e.minZ > z1) continue;
       for (let k = 0; k < e.count - 1; k++) {
+        // Autostrada istnieje tylko między miejscami przycięcia (trzon węzła trąbkowego).
+        if (e.kind === 'highway' && (e.ss[k + 1]! <= e.trimA || e.ss[k]! >= e.trimB)) continue;
+        // Pod mostem łącznicy ulica może przejść (most nie jest dla niej przeszkodą).
+        if (e.kind === 'ramp' && onDeck(e, (e.ss[k]! + e.ss[k + 1]!) / 2)) continue;
         const mx = (e.xs[k]! + e.xs[k + 1]!) / 2;
         const mz = (e.zs[k]! + e.zs[k + 1]!) / 2;
         if (mx < x0 || mx > x1 || mz < z0 || mz > z1) continue;
@@ -208,6 +214,22 @@ function dist(ax: number, az: number, bx: number, bz: number): number {
   return Math.sqrt(dx * dx + dz * dz);
 }
 
+/** Czy odcinek P–Q przecina odcinek A–B (we wnętrzu obu, z zapasem kilku metrów na promień ulicy). */
+function segmentsCross(px: number, pz: number, qx: number, qz: number, A: { x: number; z: number }, B: { x: number; z: number }): boolean {
+  const rx = qx - px;
+  const rz = qz - pz;
+  const sx = B.x - A.x;
+  const sz = B.z - A.z;
+  const den = rx * sz - rz * sx;
+  if (den === 0) return false;
+  const t = ((A.x - px) * sz - (A.z - pz) * sx) / den;
+  const u = ((A.x - px) * rz - (A.z - pz) * rx) / den;
+  const lr = Math.sqrt(rx * rx + rz * rz) || 1;
+  const ls = Math.sqrt(sx * sx + sz * sz) || 1;
+  const m = 6;
+  return t > -m / lr && t < 1 + m / lr && u > -m / ls && u < 1 + m / ls;
+}
+
 /** Wysokość jezdni drogi sieci w odległości s od początku. */
 function roadY(e: RoadEdge, s: number): number {
   let lo = 0;
@@ -274,10 +296,12 @@ export function planStreets(o: StreetPlanOptions): StreetPlan {
       const near = index.nearest(x, z, SNAP, isArterial);
       let y: number;
       let host: RoadEdge | null = null;
+      let hs = 0;
       if (near) {
         x = near.px;
         z = near.pz;
         host = near.e;
+        hs = near.s;
         y = roadY(near.e, near.s);
       } else {
         const t = o.terrain;
@@ -292,14 +316,14 @@ export function planStreets(o: StreetPlanOptions): StreetPlan {
         y = Math.max(h, MIN_ROAD_Y);
       }
       at[k * vs.length + l] = verts.length;
-      verts.push({ x, z, y, k, l, host, hostHalf: host ? ROAD_SPECS[host.kind].halfWidth : 0 });
+      verts.push({ x, z, y, k, l, host, hostHalf: host ? ROAD_SPECS[host.kind].halfWidth : 0, hs });
     }
   }
 
   // 2. Odcinki siatki (z podziałem na drogach sieci).
   const segs: Segment[] = [];
   const addVertexOnRoad = (e: RoadEdge, s: number, x: number, z: number) => {
-    verts.push({ x, z, y: roadY(e, s), k: NaN, l: NaN, host: e, hostHalf: ROAD_SPECS[e.kind].halfWidth });
+    verts.push({ x, z, y: roadY(e, s), k: NaN, l: NaN, host: e, hostHalf: ROAD_SPECS[e.kind].halfWidth, hs: s });
     return verts.length - 1;
   };
   const length = (a: number, b: number) => dist(verts[a]!.x, verts[a]!.z, verts[b]!.x, verts[b]!.z);
@@ -320,7 +344,8 @@ export function planStreets(o: StreetPlanOptions): StreetPlan {
       const len = length(ia, ib);
       return c.t * len > 4 && (1 - c.t) * len > 4;
     });
-    if (cuts.some((c) => c.e.kind === 'highway') || cuts.length > 1) return;
+    // Ulica nie przecina autostrady ani łącznicy (nie ma na nich skrzyżowań).
+    if (cuts.some((c) => c.e.kind === 'highway' || c.e.kind === 'ramp') || cuts.length > 1) return;
     if (cuts.length === 1) {
       const c = cuts[0]!;
       const x = A.x + (B.x - A.x) * c.t;
@@ -383,6 +408,8 @@ export function planStreets(o: StreetPlanOptions): StreetPlan {
       const sx = o.x + dx * (o.plaza.radius + 6);
       const sz = o.z + dz * (o.plaza.radius + 6);
       if (index.crossings(sx, sz, v.x, v.z).length > 0) continue;
+      // Wylot nie może przeciąć ulicy siatki poza węzłem (nie byłoby tam skrzyżowania).
+      if (segs.some((sg) => sg.a !== i && sg.b !== i && segmentsCross(sx, sz, v.x, v.z, verts[sg.a]!, verts[sg.b]!))) continue;
       const mx = (sx + v.x) / 2;
       const mz = (sz + v.z) / 2;
       if (index.nearest(mx, mz, Math.max(PARALLEL, HW + 10), (e) => e.kind !== 'local')) continue;
@@ -390,6 +417,12 @@ export function planStreets(o: StreetPlanOptions): StreetPlan {
       segs.push({ a: ip, b: i, dir: 2, line: spoke++, order: 0 });
     }
   }
+
+  // 2c. Zszywanie z drogami sieci: ulica dochodzi do drogi pod rozsądnym kątem,
+  // nie tuż przy placu skrzyżowania, a wloty na jedną drogę są od siebie
+  // oddalone; dwa wloty z przeciwnych stron tuż obok siebie łączymy w jedno
+  // skrzyżowanie (zamiast „kalafiora” kilku skrzyżowań w jednym miejscu).
+  stitchHosts(verts, segs);
 
   // 3. Tylko to, co łączy się z siecią dróg.
   const adj = verts.map(() => [] as number[]);
@@ -454,12 +487,16 @@ export function planStreets(o: StreetPlanOptions): StreetPlan {
   // 4. Ciągi odcinków wzdłuż linii siatki → ulice.
   kept.sort((p, q) => p.dir - q.dir || p.line - q.line || p.order - q.order);
   const streets: RoadEdge[] = [];
+  const chains: number[][] = [];
   let chain: number[] = [];
   let chainKey = '';
   const flush = () => {
     if (chain.length >= 2) {
       const st = buildStreet(`${o.id}/${chainKey}/${streets.length}`, chain.map((i) => verts[i]!), o.terrain);
-      if (st) streets.push(st);
+      if (st) {
+        streets.push(st);
+        chains.push(chain);
+      }
     }
     chain = [];
   };
@@ -476,6 +513,18 @@ export function planStreets(o: StreetPlanOptions): StreetPlan {
     chain.push(s.b);
   }
   flush();
+  // Ulica kończąca się na innej ulicy (skrzyżowanie T): jezdnia do krawędzi tamtej.
+  const through = new Map<number, RoadEdge>();
+  chains.forEach((c, n) => {
+    for (let q = 1; q < c.length - 1; q++) if (!through.has(c[q]!)) through.set(c[q]!, streets[n]!);
+  });
+  chains.forEach((c, n) => {
+    const st = streets[n]!;
+    const a = through.get(c[0]!);
+    const b = through.get(c[c.length - 1]!);
+    if (a && a !== st && !st.capA) st.capA = { edge: a, half: ROAD_SPECS.local.halfWidth };
+    if (b && b !== st && !st.capB) st.capB = { edge: b, half: ROAD_SPECS.local.halfWidth };
+  });
 
   // 5. Rynek: kwartał najbliżej centrum ze wszystkimi czterema ulicami.
   let square: [number, number][] | null = null;
@@ -506,6 +555,148 @@ export function planStreets(o: StreetPlanOptions): StreetPlan {
     }
   }
   return { streets, square };
+}
+
+/** Najmniejszy kąt wlotu ulicy na drogę sieci: sinus (ok. 40°). */
+const MIN_ENTRY_SIN = 0.64;
+/** Najmniejszy odstęp wlotów ulic na jedną drogę sieci (m wzdłuż niej). */
+const ENTRY_SPACING = 45;
+/** Wloty z przeciwnych stron bliżej niż tyle metrów to jedno skrzyżowanie (krzyżówka). */
+const ENTRY_MERGE = 14;
+/** Odstęp wlotu ulicy od końca jezdni drogi sieci przy placu (m). */
+const PLAZA_KEEP_OUT = 35;
+
+/** Kierunek osi drogi w miejscu s (jednostkowy). */
+function tangentAt(e: RoadEdge, s: number): [number, number] {
+  let lo = 0;
+  let hi = e.count - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (e.ss[mid]! <= s) lo = mid;
+    else hi = mid;
+  }
+  const tx = e.xs[hi]! - e.xs[lo]!;
+  const tz = e.zs[hi]! - e.zs[lo]!;
+  const len = Math.sqrt(tx * tx + tz * tz) || 1;
+  return [tx / len, tz / len];
+}
+
+/** Punkt osi drogi w odległości s. */
+function pointOn(e: RoadEdge, s: number): [number, number] {
+  let lo = 0;
+  let hi = e.count - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (e.ss[mid]! <= s) lo = mid;
+    else hi = mid;
+  }
+  const span = e.ss[hi]! - e.ss[lo]!;
+  const t = span > 0 ? (s - e.ss[lo]!) / span : 0;
+  return [e.xs[lo]! + (e.xs[hi]! - e.xs[lo]!) * t, e.zs[lo]! + (e.zs[hi]! - e.zs[lo]!) * t];
+}
+
+/**
+ * Porządkuje wloty ulic na drogi sieci (modyfikuje segs i węzły): odrzuca
+ * wloty pod ostrym kątem i tuż przy placu, a z wlotów leżących blisko siebie
+ * na jednej drodze zostawia jeden (albo łączy dwa z przeciwnych stron w krzyżówkę).
+ */
+function stitchHosts(verts: Vertex[], segs: Segment[]): void {
+  const removed = new Set<Segment>();
+  const other = (sg: Segment, v: number) => (sg.a === v ? sg.b : sg.a);
+  /** Strona drogi (−1/+1), po której leży drugi koniec odcinka wychodzącego z węzła v. */
+  const sideOf = (v: number, sg: Segment) => {
+    const H = verts[v]!;
+    const O = verts[other(sg, v)]!;
+    const [tx, tz] = tangentAt(H.host!, H.hs!);
+    return (O.x - H.x) * -tz + (O.z - H.z) * tx > 0 ? 1 : -1;
+  };
+  const byVertex = new Map<number, Segment[]>();
+  for (const sg of segs) {
+    for (const v of [sg.a, sg.b]) {
+      const V = verts[v]!;
+      if (!V.host || V.plaza || V.hs === undefined) continue;
+      const O = verts[other(sg, v)]!;
+      if (O.host === V.host) continue;
+      // Kąt wlotu i odległość od placu na końcu drogi.
+      const [tx, tz] = tangentAt(V.host, V.hs);
+      const dx = O.x - V.x;
+      const dz = O.z - V.z;
+      const len = Math.sqrt(dx * dx + dz * dz) || 1;
+      const sin = Math.abs((dx * tz - dz * tx) / len);
+      const nearPlaza = (V.host.trimA > 0 && V.hs < V.host.trimA + PLAZA_KEEP_OUT) || (V.host.trimB < V.host.length && V.hs > V.host.trimB - PLAZA_KEEP_OUT);
+      if (sin < MIN_ENTRY_SIN || nearPlaza) {
+        removed.add(sg);
+        continue;
+      }
+      let list = byVertex.get(v);
+      if (!list) byVertex.set(v, (list = []));
+      list.push(sg);
+    }
+  }
+  // Wloty na każdą drogę po kolei wzdłuż niej (pełny porządek: miejsce, potem indeks).
+  const byHost = new Map<RoadEdge, number[]>();
+  for (const [v, list] of byVertex) {
+    if (list.every((sg) => removed.has(sg))) continue;
+    const H = verts[v]!.host!;
+    let arr = byHost.get(H);
+    if (!arr) byHost.set(H, (arr = []));
+    arr.push(v);
+  }
+  const hosts = [...byHost.keys()].sort((p, q) => (p.id < q.id ? -1 : p.id > q.id ? 1 : 0));
+  for (const H of hosts) {
+    const arr = byHost.get(H)!.sort((p, q) => verts[p]!.hs! - verts[q]!.hs! || p - q);
+    const kept: { v: number; sides: Set<number>; merged: boolean }[] = [];
+    for (const v of arr) {
+      // Z jednego wlotu najwyżej jedna ulica po każdej stronie drogi (najbardziej prostopadła).
+      const perSide = new Map<number, { sg: Segment; sin: number }>();
+      for (const sg of byVertex.get(v)!) {
+        if (removed.has(sg)) continue;
+        const H = verts[v]!;
+        const O = verts[other(sg, v)]!;
+        const [tx, tz] = tangentAt(H.host!, H.hs!);
+        const dx = O.x - H.x;
+        const dz = O.z - H.z;
+        const sin = Math.abs((dx * tz - dz * tx) / (Math.sqrt(dx * dx + dz * dz) || 1));
+        const side = sideOf(v, sg);
+        const cur = perSide.get(side);
+        if (!cur || sin > cur.sin) {
+          if (cur) removed.add(cur.sg);
+          perSide.set(side, { sg, sin });
+        } else removed.add(sg);
+      }
+      const live = byVertex.get(v)!.filter((sg) => !removed.has(sg));
+      if (live.length === 0) continue;
+      const sides = new Set(live.map((sg) => sideOf(v, sg)));
+      const near = kept.find((k) => Math.abs(verts[k.v]!.hs! - verts[v]!.hs!) < ENTRY_SPACING);
+      if (!near) {
+        kept.push({ v, sides, merged: false });
+        continue;
+      }
+      const disjoint = [...sides].every((sd) => !near.sides.has(sd));
+      if (disjoint && !near.merged && Math.abs(verts[near.v]!.hs! - verts[v]!.hs!) < ENTRY_MERGE) {
+        // Krzyżówka: oba wloty w jednym punkcie w połowie drogi między nimi.
+        const A = verts[near.v]!;
+        const s = (A.hs! + verts[v]!.hs!) / 2;
+        const [px, pz] = pointOn(H, s);
+        A.x = px;
+        A.z = pz;
+        A.hs = s;
+        A.y = roadY(H, s);
+        for (const sg of live) {
+          if (sg.a === v) sg.a = near.v;
+          else sg.b = near.v;
+          near.sides.add(sideOf(near.v, sg));
+        }
+        near.merged = true;
+      } else {
+        for (const sg of live) removed.add(sg);
+      }
+    }
+  }
+  if (removed.size === 0) return;
+  const keep = segs.filter((sg) => !removed.has(sg));
+  segs.length = 0;
+  segs.push(...keep);
 }
 
 /**
@@ -605,6 +796,8 @@ function buildStreet(id: string, vs: Vertex[], terrain: Terrain): RoadEdge | nul
     // Jezdnię ulicy rysujemy od krawędzi drogi sieci, na której się zaczyna albo kończy.
     trimA: first.host || first.plaza ? first.hostHalf : 0,
     trimB: last.host || last.plaza ? length - last.hostHalf : length,
+    ...(first.host ? { capA: { edge: first.host, half: first.hostHalf } } : {}),
+    ...(last.host ? { capB: { edge: last.host, half: last.hostHalf } } : {}),
     xs,
     zs,
     ys,

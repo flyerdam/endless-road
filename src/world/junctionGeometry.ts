@@ -71,7 +71,8 @@ function computeShape(net: RoadNetwork, i: number, j: number): JunctionShape | n
   const node = net.grid.node(i, j);
   const edges: RoadEdge[] = L.ground.map((l) => net.edge(i, j, l.i, l.j, l.kind, l.routes));
   // Zjazdy z końcem na placu (te z końcem na drodze poprzecznej mają własne skrzyżowanie T).
-  for (const r of net.rampsOf(i, j)) if (!r.ramp!.road) edges.push(r);
+  // Łącznice autostrada–autostrada nie dochodzą do placu.
+  for (const r of net.rampsOf(i, j)) if (!r.ramp!.road && !r.ramp!.target) edges.push(r);
   const approaches: Approach[] = edges.map((e) => {
     const atNode = Number.isFinite(e.a.i) && e.a.i === i && e.a.j === j;
     const p = samplePoint(e, atNode ? Math.min(e.length, 18) : Math.max(0, e.length - 18));
@@ -80,7 +81,9 @@ function computeShape(net: RoadNetwork, i: number, j: number): JunctionShape | n
     const len = Math.sqrt(dx * dx + dz * dz) || 1;
     // Zjazd wjeżdża na plac (kończy się w węźle), wjazd tylko z niego wyjeżdża.
     const inbound = e.kind !== 'ramp' || e.ramp!.exit;
-    return { edge: e, kind: e.kind, dx: dx / len, dz: dz / len, half: ROAD_SPECS[e.kind].halfWidth, extent: L.plaza + 1, major: false, inbound };
+    // Autostrada dochodzi do placu tylko jako przewężenie do drogi krajowej (RoadEdge.taperA/taperB).
+    const kind = e.kind === 'highway' ? 'national' : e.kind;
+    return { edge: e, kind, dx: dx / len, dz: dz / len, half: ROAD_SPECS[kind].halfWidth, extent: L.plaza + 1, major: false, inbound };
   });
   approaches.sort((p, q) => pseudoAngle(p.dx, p.dz) - pseudoAngle(q.dx, q.dz));
 

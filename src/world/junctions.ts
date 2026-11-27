@@ -27,6 +27,8 @@ export const RAMP_REACH = 430;
 const RAMP_MIN_EDGE = 1000;
 /** Połowa szerokości jezdni dróg (kopie wartości z ROAD_SPECS, bez cyklu importów). */
 const HALF = { highway: 11.5, national: 4.5, regional: 3.75, ramp: 4.25 } as const;
+/** Najwięcej wlotów (drogi naziemne i zjazdy) na jednym placu skrzyżowania. */
+const MAX_APPROACHES = 5;
 /** Najdłuższa płyta mostu po jednej stronie węzła (m). */
 const MAX_SPAN = 260;
 
@@ -52,8 +54,26 @@ export interface ThroughPair {
   ramps: RampSlot[];
 }
 
+/**
+ * Autostrada bez pary w węźle („trzon” węzła typu trąbka): nie dochodzi do
+ * placu, tylko kończy się STEM_CUT m przed węzłem i rozchodzi łącznicami na
+ * autostradę przelotową (pair) w obie strony (roads.ts, buildConnectors).
+ */
+export interface StemLink {
+  link: NodeLink;
+  /** Indeks pary przelotowej, do której prowadzą łącznice. */
+  pair: number;
+}
+
+/** Odległość od węzła, w której kończy się jezdnia trzonu (m). */
+export const STEM_CUT = 270;
+/** Najkrótsza krawędź autostrady, przy której mieszczą się łącznice węzła trąbkowego. */
+export const STEM_MIN_EDGE = 1000;
+
 export interface NodeLayout {
   pairs: ThroughPair[];
+  /** Autostrady bez pary, które łączą się z parą przez łącznice (nie należą do placu). */
+  stems: StemLink[];
   /** Drogi na poziomie terenu (spotykają się na placu). */
   ground: NodeLink[];
   /** Promień placu na poziomie terenu (0, gdy nie ma dróg naziemnych). */
@@ -120,6 +140,49 @@ export function computeLayout(grid: RegionGrid, i: number, j: number): NodeLayou
     used.add(c.q);
     chosen.push(c);
   }
+  // Autostrada nigdy nie kończy się na placu: gdy w węźle zostaje autostrada bez
+  // pary, a żadnej pary jeszcze nie ma (np. trzy autostrady co 120°), przelotową
+  // zostaje najprostsza para (autostrada może w węźle skręcić o ok. 75°).
+  const leftover = () => hw.filter((l) => !used.has(l));
+  if (chosen.length === 0 && hw.length >= 2) {
+    let best: { p: NodeLink; q: NodeLink; dot: number } | null = null;
+    for (let x = 0; x < hw.length; x++) {
+      for (let y = x + 1; y < hw.length; y++) {
+        const [ax, az] = dirOf(hw[x]!);
+        const [bx, bz] = dirOf(hw[y]!);
+        const dot = ax * bx + az * bz;
+        if (dot < 0.25 && (!best || dot < best.dot)) best = { p: hw[x]!, q: hw[y]!, dot };
+      }
+    }
+    if (best) {
+      used.add(best.p);
+      used.add(best.q);
+      chosen.push(best);
+    }
+  }
+  // Pozostałe autostrady to trzony węzłów trąbkowych przy parze najbardziej do nich poprzecznej.
+  const stems: StemLink[] = [];
+  for (const l of leftover()) {
+    if (chosen.length === 0 || lengthOf(l) < STEM_MIN_EDGE) continue;
+    const [sx, sz] = dirOf(l);
+    let pick = -1;
+    let bestCross = Infinity;
+    chosen.forEach((c, k) => {
+      if (lengthOf(c.p) < STEM_MIN_EDGE || lengthOf(c.q) < STEM_MIN_EDGE) return;
+      const [px, pz] = dirOf(c.p);
+      const [qx, qz] = dirOf(c.q);
+      // Trzon nie może biec prawie wzdłuż którejś z autostrad pary (kąt co najmniej ok. 28°).
+      const along = Math.max(px * sx + pz * sz, qx * sx + qz * sz);
+      if (along > 0.88) return;
+      if (along < bestCross) {
+        bestCross = along;
+        pick = k;
+      }
+    });
+    if (pick < 0 || stems.some((t) => t.pair === pick)) continue;
+    used.add(l);
+    stems.push({ link: l, pair: pick });
+  }
   const ground = links.filter((l) => !used.has(l));
 
   // 2. Poziomy.
@@ -142,7 +205,7 @@ export function computeLayout(grid: RegionGrid, i: number, j: number): NodeLayou
   // do miasta dostają tylko ćwiartki, przez które nie biegnie żadna łącznica
   // (kierunki klinów łącznic w prawo i pętli skrętu w lewo, jak w roads.ts).
   const occupied: [number, number][] = [];
-  if (hw.length >= 3) {
+  if (hw.length >= 3 && stems.length === 0) {
     const partnerDir = (l: NodeLink): [number, number] | null => {
       const c = chosen.find((c) => c.p === l || c.q === l);
       return c ? dirOf(c.p === l ? c.q : c.p) : null;
@@ -162,6 +225,22 @@ export function computeLayout(grid: RegionGrid, i: number, j: number): NodeLayou
           const yp = partnerDir(Y);
           if (xp && yp) occupied.push(norm(xp[0] + yp[0], xp[1] + yp[1]));
         }
+      }
+    }
+  }
+  // Węzeł trąbkowy: łącznice zajmują obie ćwiartki po stronie trzonu i ćwiartkę
+  // pętli (między ramieniem po lewej stronie trzonu a przedłużeniem trzonu).
+  for (const t of stems) {
+    const [ux, uz] = dirOf(t.link);
+    const c = chosen[t.pair]!;
+    for (const arm of [c.p, c.q]) {
+      const [ax, az] = dirOf(arm);
+      const norm = Math.sqrt((ux + ax) * (ux + ax) + (uz + az) * (uz + az)) || 1;
+      occupied.push([(ux + ax) / norm, (uz + az) / norm]);
+      // Ramię po lewej stronie jazdy trzonem do węzła (kierunek −u): pętla w jego ćwiartce za węzłem.
+      if (-ux * az + uz * ax < 0) {
+        const n2 = Math.sqrt((ax - ux) * (ax - ux) + (az - uz) * (az - uz)) || 1;
+        occupied.push([(ax - ux) / n2, (az - uz) / n2]);
       }
     }
   }
@@ -185,10 +264,31 @@ export function computeLayout(grid: RegionGrid, i: number, j: number): NodeLayou
         if (!blocked) p.ramps.push({ side, lateral, exit: side === -lateral });
       }
     }
+    // Zjazdy do miasta tylko z jednej pary (druga autostrada łączy się z nią łącznicami).
+    if (p.ramps.length > 0) break;
+  }
+  // Na plac schodzi najwyżej MAX_APPROACHES wlotów: zjazdy po stronie bez drogi
+  // naziemnej (bez skrzyżowania T na niej) kończą się na placu, więc nadmiarowe
+  // usuwamy parami (zjazd i wjazd po jednej stronie autostrady).
+  for (const p of pairs) {
+    const rx = -p.tz;
+    const rz = p.tx;
+    const terminal = (lateral: number) =>
+      ground.some((l) => {
+        if (l.kind === 'highway') return false;
+        const [dx, dz] = dirOf(l);
+        return (dx * rx + dz * rz) * lateral >= 0.5;
+      });
+    for (const lateral of [-1, 1] as const) {
+      const onPlaza = p.ramps.filter((r) => !terminal(r.lateral)).length;
+      if (ground.length + onPlaza <= MAX_APPROACHES) break;
+      if (!terminal(lateral)) p.ramps = p.ramps.filter((r) => r.lateral !== lateral);
+    }
   }
 
   const rampHalf = pairs.some((p) => p.ramps.length > 0) ? HALF.ramp : 0;
-  const groundHalf = ground.reduce((m, l) => Math.max(m, HALF[l.kind]), rampHalf);
+  // Autostrada bez pary (rzadkie: jedyna autostrada w węźle) dochodzi do placu jako droga krajowa.
+  const groundHalf = ground.reduce((m, l) => Math.max(m, HALF[l.kind === 'highway' ? 'national' : l.kind]), rampHalf);
   const plaza = ground.length > 0 ? groundHalf + 2 : 0;
 
   // 4. Płyty mostów: nad wszystkim, co w węźle biegnie niżej.
@@ -199,7 +299,7 @@ export function computeLayout(grid: RegionGrid, i: number, j: number): NodeLayou
     const lower: { dx: number; dz: number; half: number }[] = [];
     for (const l of ground) {
       const [dx, dz] = dirOf(l);
-      lower.push({ dx, dz, half: HALF[l.kind] });
+      lower.push({ dx, dz, half: HALF[l.kind === 'highway' ? 'national' : l.kind] });
     }
     for (const o of pairs) {
       if (o.level >= p.level) continue;
@@ -226,5 +326,5 @@ export function computeLayout(grid: RegionGrid, i: number, j: number): NodeLayou
     p.spanB = spanB;
   }
   const maxSpan = pairs.reduce((m, p) => Math.max(m, p.spanA, p.spanB), 0);
-  return { pairs, ground, plaza, maxSpan };
+  return { pairs, stems, ground, plaza, maxSpan };
 }

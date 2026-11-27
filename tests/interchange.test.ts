@@ -132,6 +132,16 @@ describe('węzły autostradowe', () => {
         seen.push(leg.edge.kind);
       }
       if (leg?.edge.kind === 'highway' && !seen.includes('ramp')) wantRamp(true);
+      // Na końcu zjazdu (skrzyżowanie T) skręcamy w stronę węzła.
+      if (leg?.edge.ramp?.exit && leg.edge.ramp.road) {
+        const options = route.exits(world);
+        const idx = options.findIndex((x) => {
+          const end = x.leg.dir === 1 ? x.leg.edge.b : x.leg.edge.a;
+          return x.leg.edge.kind !== 'ramp' && end.i === i && end.j === j;
+        });
+        const cur = options.findIndex((x) => x.leg.edge.id === route.next(world)?.leg.edge.id && x.leg.dir === route.next(world)?.leg.dir);
+        if (idx >= 0 && cur >= 0) for (let n = 0; n < Math.abs(idx - cur); n++) route.select(world, idx > cur ? 1 : -1);
+      }
       // Na końcu zjazdu (na placu) wybieramy wjazd z powrotem na autostradę.
       if (leg?.edge.ramp?.exit || (leg && leg.edge.kind !== 'highway' && leg.edge.kind !== 'ramp')) wantRamp(false);
       car.update(DT, cruise.input(world, car, route), ground);
@@ -264,8 +274,9 @@ describe('węzły w metropoliach i przy miejscowościach (seed polska)', () => {
     expect(nodes).toBeGreaterThan(20);
   });
 
-  it('wyspa ronda pod wiaduktem nie zatrzymuje auta na moście (Chełmnik)', () => {
-    // Rondo pod autostradą przelotową.
+  it('wyspa ronda pod wiaduktem nie zatrzymuje auta na moście', () => {
+    // Rondo pod autostradą przelotową (na „polska” od v8 takiego nie ma w pobliżu).
+    const w = createWorld(seedFromString('podlasie-8094'));
     let at: [number, number] | null = null;
     for (let j = -10; j <= 10 && !at; j++) {
       for (let i = -10; i <= 10 && !at; i++) {
@@ -302,4 +313,98 @@ describe('węzły w metropoliach i przy miejscowościach (seed polska)', () => {
       expect((car.x - n.x) * tx + (car.z - n.z) * tz).toBeGreaterThan(50);
     }
   }, 60_000);
+});
+
+describe('węzły trąbkowe: autostrada bez pary nie kończy się na placu', () => {
+  const seeds = ['podlasie-8094', 'polska', 'mazury', 'baltyk'];
+
+  it('autostrada nie kończy się na placu, a każdy trzon ma łącznice w obie strony i z obu stron', () => {
+    let stems = 0;
+    for (const name of seeds) {
+      const w = createWorld(seedFromString(name));
+      for (let j = -8; j <= 8; j++) {
+        for (let i = -8; i <= 8; i++) {
+          const L = w.roads.layout(i, j);
+          // Autostrada bez drugiej autostrady w węźle dochodzi do placu tylko jako droga krajowa (przewężenie).
+          for (const l of L.ground.filter((m) => m.kind === 'highway')) {
+            const e = w.roads.edge(i, j, l.i, l.j, l.kind, l.routes);
+            const atA = e.a.i === i && e.a.j === j;
+            expect(atA ? e.taperA : e.taperB, `${name} ${i},${j}`).toBeDefined();
+            expect(w.roads.grid.links(i, j).filter((m) => m.kind === 'highway').length, `${name} ${i},${j}`).toBe(1);
+          }
+          for (const t of L.stems) {
+            stems++;
+            const e = w.roads.edge(i, j, t.link.i, t.link.j, t.link.kind, t.link.routes);
+            const links = w.roads.rampsOf(i, j).filter((r) => r.ramp?.target);
+            expect(links.filter((r) => r.ramp!.highway.id === e.id).length, `${name} ${i},${j} z trzonu`).toBe(2);
+            expect(links.filter((r) => r.ramp!.target!.highway.id === e.id).length, `${name} ${i},${j} na trzon`).toBe(2);
+            // Z trzonu da się pojechać tylko łącznicami (bez placu).
+            const dir = e.a.i === i && e.a.j === j ? -1 : 1;
+            const next = w.roads.next(e, dir);
+            expect(next.length).toBe(2);
+            for (const n of next) expect(n.edge.ramp?.target, `${name} ${i},${j}`).toBeDefined();
+          }
+        }
+      }
+    }
+    expect(stems).toBeGreaterThan(3);
+  });
+
+  it('na placu kończy się najwyżej 5 wlotów (bez łącznic autostrada–autostrada)', () => {
+    for (const name of seeds) {
+      const w = createWorld(seedFromString(name));
+      for (let j = -8; j <= 8; j++) {
+        for (let i = -8; i <= 8; i++) {
+          const shape = junctionShape(w.roads, i, j);
+          if (!shape) continue;
+          expect(shape.approaches.length, `${name} ${i},${j}`).toBeLessThanOrEqual(5);
+          for (const a of shape.approaches) expect(a.edge.ramp?.target, `${name} ${i},${j}`).toBeUndefined();
+        }
+      }
+    }
+  }, 120_000);
+
+  const w = createWorld(seedFromString('podlasie-8094'));
+  const g = worldGround(w);
+  let node: [number, number] = [0, 0];
+  for (let j = -8; j <= 8; j++) for (let i = -8; i <= 8; i++) if (w.roads.layout(i, j).stems.length > 0) node = [i, j];
+  const [ni, nj] = node;
+  const tee = w.roads.rampsOf(ni, nj).filter((r) => r.ramp?.target);
+  for (const c of tee) {
+    it(`cruise przejeżdża łącznicą węzła trąbkowego ${c.id}`, () => {
+      const info = c.ramp!;
+      const [xi, xj] = /:(-?\d+),(-?\d+)>/.exec(c.id)!.slice(1).map(Number) as [number, number];
+      const X = w.roads.edgesOfNode(ni, nj).find((e) => (e.a.i === xi && e.a.j === xj) || (e.b.i === xi && e.b.j === xj))!;
+      const fromA = X.a.i === ni && X.a.j === nj;
+      const k = Math.round(Math.min(1000, X.length * 0.4) / 5);
+      const pose = poseOnEdge(w, X, fromA ? k : X.count - 1 - k, fromA ? -1 : 1);
+      const car = new Vehicle(CAR);
+      car.place(pose.x, pose.z, pose.yaw, g);
+      const route = new RouteTracker();
+      const cruise = new Cruise(() => false);
+      cruise.active = true;
+      cruise.speed = 90 / 3.6;
+      const seen: string[] = [];
+      let onAsphalt = 0;
+      let steps = 0;
+      for (let t = 0; t < 150; t += DT) {
+        route.update(w, car.x, car.z, car.yaw, car.y);
+        const leg = route.leg;
+        if (leg && seen[seen.length - 1] !== leg.edge.id) seen.push(leg.edge.id);
+        const options = route.exits(w);
+        const idx = options.findIndex((x) => x.leg.edge.id === c.id);
+        if (idx >= 0) {
+          const cur = options.findIndex((x) => x.leg.edge.id === route.next(w)?.leg.edge.id);
+          for (let n = 0; n < Math.abs(idx - cur); n++) route.select(w, idx > cur ? 1 : -1);
+        }
+        car.update(DT, cruise.input(w, car, route), g);
+        steps++;
+        if (car.surface === 'asphalt') onAsphalt++;
+        if (seen.includes(c.id) && leg?.edge.id === info.target!.highway.id) break;
+      }
+      expect(seen).toContain(c.id);
+      expect(seen.indexOf(info.target!.highway.id)).toBeGreaterThan(seen.indexOf(c.id));
+      expect(onAsphalt / steps).toBeGreaterThan(0.99);
+    }, 60_000);
+  }
 });

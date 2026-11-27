@@ -64,6 +64,9 @@ const CORRIDOR_MIN = 1.6 * REGION_SIZE;
 /** Jeśli w korytarzu nie ma ścieżki, próbujemy szerszego (tyle razy szerszego). */
 const CORRIDOR_RETRY = 1.6;
 
+/** Najwięcej dróg naziemnych w jednym węźle (więcej to nieczytelny „kalafior”). */
+const MAX_SURFACE = 4;
+
 /** Najniższa wysokość jezdni: drogi przez jeziora idą groblą. */
 export const MIN_ROAD_Y = WATER_LEVEL + 1.2;
 
@@ -674,9 +677,10 @@ export class RegionGrid {
 
   /**
    * Wszyscy sąsiedzi połączeni z węzłem (i, j), z klasą drogi i trasami.
-   * W węzłach z pięcioma i więcej drogami naziemnymi najdłuższa droga
-   * wojewódzka znika (o ile drugi koniec ma dość innych połączeń): w
-   * rzeczywistości większość skrzyżowań ma 3 wloty, rzadziej 4.
+   * W węźle zostaje najwyżej MAX_SURFACE dróg naziemnych: nadmiarowe drogi
+   * wojewódzkie znikają (o ile drugi koniec ma dość innych połączeń), a ruch
+   * z nich przejmują drogi wyższej klasy (w rzeczywistości większość
+   * skrzyżowań ma 3 wloty, rzadziej 4).
    */
   links(i: number, j: number): NodeLink[] {
     return this.prunedCache.getOrCreate(key(i, j), () =>
@@ -684,24 +688,21 @@ export class RegionGrid {
     );
   }
 
-  /** Czy węzeł (i, j) chce pozbyć się drogi wojewódzkiej do (ni, nj). */
+  /**
+   * Czy węzeł (i, j) chce pozbyć się drogi wojewódzkiej do (ni, nj): przy więcej
+   * niż MAX_SURFACE drogach naziemnych odpadają najdłuższe wojewódzkie, ale
+   * tylko te, których drugi koniec ma dość innych dróg (bez ślepych końców).
+   */
   private wantsDrop(i: number, j: number, ni: number, nj: number): boolean {
     const raw = this.rawLinks(i, j);
     const surface = raw.filter((l) => l.kind !== 'highway');
-    if (surface.length < 5) return false;
+    if (surface.length <= MAX_SURFACE) return false;
     const p = this.node(i, j);
-    let longest: NodeLink | null = null;
-    let best = -1;
-    for (const l of surface) {
-      if (l.kind !== 'regional') continue;
-      const d = this.dist2(p, this.node(l.i, l.j));
-      if (d > best) {
-        best = d;
-        longest = l;
-      }
-    }
-    if (!longest || longest.i !== ni || longest.j !== nj) return false;
-    return this.rawLinks(ni, nj).filter((l) => l.kind !== 'highway').length >= 3;
+    const droppable = surface
+      .filter((l) => l.kind === 'regional' && this.rawLinks(l.i, l.j).filter((m) => m.kind !== 'highway').length >= 3)
+      .map((l) => ({ l, d: this.dist2(p, this.node(l.i, l.j)) }))
+      .sort((u, v) => v.d - u.d || u.l.j - v.l.j || u.l.i - v.l.i);
+    return droppable.slice(0, surface.length - MAX_SURFACE).some(({ l }) => l.i === ni && l.j === nj);
   }
 
   private rawLinks(i: number, j: number): NodeLink[] {

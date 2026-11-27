@@ -3,7 +3,10 @@ import { emitJunctionSurface, junctionShape } from './junctionGeometry';
 import { emitSidewalks } from './streetFurniture';
 import { MeshBuilder, type MeshData } from './meshBuilder';
 import { BARRIER_HALF, BARRIER_HEIGHT, ROAD_SURFACE_OFFSET } from './roadProfile';
-import { onDeck, ROAD_SPECS, type RoadEdge, type RoadKind } from './roads';
+import { onDeck, ROAD_SPECS, widthFactor, type RoadEdge, type RoadKind } from './roads';
+
+/** Szerokość drogi krajowej względem autostrady (koniec przewężenia). */
+const NARROW = 4.5 / 11.5;
 import type { Rgb } from './terrainColors';
 import type { World } from './world';
 
@@ -49,6 +52,14 @@ const HIGHWAY_STRIPS = mirrored([
   { from: 2.15, to: 5.5, color: ASPHALT_HIGHWAY },
   { from: 5.5, to: 5.65, color: ASPHALT_HIGHWAY, dash: LINE },
   { from: 5.65, to: 9, color: ASPHALT_HIGHWAY },
+  { from: 9, to: 9.15, color: LINE },
+  { from: 9.15, to: 11.5, color: SHOULDER },
+]);
+
+/** Przewężenie autostrady: pas rozdziału staje się asfaltem z linią, jak na drodze krajowej. */
+const HIGHWAY_TAPER = mirrored([
+  { from: 0, to: 0.2, color: ASPHALT_HIGHWAY, dash: LINE },
+  { from: 0.2, to: 9, color: ASPHALT_HIGHWAY },
   { from: 9, to: 9.15, color: LINE },
   { from: 9.15, to: 11.5, color: SHOULDER },
 ]);
@@ -150,7 +161,11 @@ export function buildRoadGeometry(world: World, cx: number, cz: number, lod: num
 
     const strips = lod === 0 ? NEAR_STRIPS[e.kind] : FAR_STRIPS[e.kind];
     // Jezdnię kończymy na placu skrzyżowania (lekko na niego zachodząc) albo na krawędzi drogi, z której odchodzi ulica.
-    const { trimA, trimB } = e;
+    // Koniec na krawędzi innej jezdni (skrzyżowanie T) docinamy osobno dla każdego pasa przekroju.
+    const cutA = e.capA ? endCuts(e, false, strips) : null;
+    const cutB = e.capB ? endCuts(e, true, strips) : null;
+    const trimA = cutA ? Math.min(...cutA.values()) : e.trimA;
+    const trimB = cutB ? Math.max(...cutB.values()) : e.trimB;
 
     let k = 0;
     while (k < e.count - 1) {
@@ -162,9 +177,21 @@ export function buildRoadGeometry(world: World, cx: number, cz: number, lod: num
         const deck = onDeck(e, mid);
         // Odcinek przecięty przez koniec jezdni rysujemy tylko do niego (ulica nie wchodzi na drogę, z której odchodzi).
         const span = e.ss[k2]! - e.ss[k]!;
-        const fa = span > 0 && trimA > e.ss[k]! ? (trimA - e.ss[k]!) / span : 0;
-        const fb = span > 0 && trimB < e.ss[k2]! ? (trimB - e.ss[k]!) / span : 1;
-        emitSegment(mb, e, k, k2, strips, lod, yOff, depth, x0, z0, deck, fa, fb);
+        const s0 = e.ss[k]!;
+        const fa = (o: number) => {
+          const t = cutA ? cutA.get(o)! : trimA;
+          return span > 0 && t > s0 ? (t - s0) / span : 0;
+        };
+        const fb = (o: number) => {
+          const t = cutB ? cutB.get(o)! : trimB;
+          return span > 0 && t < e.ss[k2]! ? (t - s0) / span : 1;
+        };
+        // Koniec autostrady: przekrój zwęża się płynnie do drogi krajowej (bez bariery).
+        const wA = widthFactor(e, e.ss[k]!);
+        const wB = widthFactor(e, e.ss[k2]!);
+        if (wA === 1 && wB === 1) emitSegment(mb, e, k, k2, strips, lod, yOff, depth, x0, z0, deck, fa, fb);
+        else if (Math.max(wA, wB) <= NARROW + 1e-9) emitSegment(mb, e, k, k2, lod === 0 ? NEAR_STRIPS.national : FAR_STRIPS.national, lod, yOff, depth, x0, z0, deck, fa, fb, false);
+        else emitSegment(mb, e, k, k2, lod === 0 ? HIGHWAY_TAPER : strips, lod, yOff, depth, x0, z0, deck, fa, fb, false, wA, wB);
         if (deck) emitDeck(mb, world, e, k, k2, strips, lod, yOff, x0, z0);
         // Przyczółek: ściana pod końcem płyty, od strony nasypu.
         if (deck) {
@@ -204,6 +231,93 @@ export function buildRoadGeometry(world: World, cx: number, cz: number, lod: num
   return mb.build();
 }
 
+const cutCache = new WeakMap<RoadEdge, Map<string, Map<number, number>>>();
+
+/**
+ * Miejsca końca jezdni (s) dla każdego brzegu pasów przekroju, gdy koniec drogi
+ * dochodzi do jezdni drogi nadrzędnej (capA/capB): linia przesunięta o o metrów
+ * od osi kończy się tam, gdzie jej odległość od osi drogi nadrzędnej osiąga half.
+ */
+function endCuts(e: RoadEdge, atB: boolean, strips: Strip[]): Map<number, number> {
+  let byKey = cutCache.get(e);
+  if (!byKey) cutCache.set(e, (byKey = new Map()));
+  const key = `${atB ? 'b' : 'a'}:${strips.length}:${strips[0]!.from}`;
+  const hit = byKey.get(key);
+  if (hit) return hit;
+  const cap = (atB ? e.capB : e.capA)!;
+  const c = cap.edge;
+  const fallback = atB ? e.trimB : e.trimA;
+  const out = new Map<number, number>();
+  // Odcinki osi drogi nadrzędnej w pobliżu końca.
+  const jx = atB ? e.xs[e.count - 1]! : e.xs[0]!;
+  const jz = atB ? e.zs[e.count - 1]! : e.zs[0]!;
+  let q0 = 0;
+  let best = Infinity;
+  for (let q = 0; q < c.count; q++) {
+    const d = (c.xs[q]! - jx) * (c.xs[q]! - jx) + (c.zs[q]! - jz) * (c.zs[q]! - jz);
+    if (d < best) {
+      best = d;
+      q0 = q;
+    }
+  }
+  const qa = Math.max(0, q0 - 14);
+  const qb = Math.min(c.count - 1, q0 + 14);
+  const distToCap = (x: number, z: number) => {
+    let m = Infinity;
+    for (let q = qa; q < qb; q++) {
+      const ax = c.xs[q]!;
+      const az = c.zs[q]!;
+      const dx = c.xs[q + 1]! - ax;
+      const dz = c.zs[q + 1]! - az;
+      const l2 = dx * dx + dz * dz;
+      const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)) : 0;
+      const px = ax + dx * t - x;
+      const pz = az + dz * t - z;
+      m = Math.min(m, px * px + pz * pz);
+    }
+    return Math.sqrt(m);
+  };
+  /** Punkt drogi e w odległości s od początku, przesunięty o o metrów w prawo. */
+  const pointAt = (s: number, o: number): [number, number] => {
+    let k = 0;
+    while (k < e.count - 2 && e.ss[k + 1]! < s) k++;
+    const span = e.ss[k + 1]! - e.ss[k]!;
+    const f = span > 0 ? Math.max(0, Math.min(1, (s - e.ss[k]!) / span)) : 0;
+    const [n1x, n1z] = normalAt(e, k);
+    const [n2x, n2z] = normalAt(e, k + 1);
+    const nx = n1x + (n2x - n1x) * f;
+    const nz = n1z + (n2z - n1z) * f;
+    return [e.xs[k]! + (e.xs[k + 1]! - e.xs[k]!) * f + nx * o, e.zs[k]! + (e.zs[k + 1]! - e.zs[k]!) * f + nz * o];
+  };
+  const offsets = new Set<number>([0]);
+  for (const st of strips) {
+    offsets.add(st.from);
+    offsets.add(st.to);
+  }
+  const reach = Math.min(e.length, cap.half * 4 + 30);
+  for (const o of offsets) {
+    let cut = fallback;
+    let prevS = atB ? e.length : 0;
+    let prevD = -1;
+    for (let d = 0; d <= reach; d += 0.5) {
+      const s = atB ? e.length - d : d;
+      const [x, z] = pointAt(s, o);
+      const dist = distToCap(x, z);
+      if (dist >= cap.half) {
+        // Interpolacja między poprzednią próbką (jeszcze na jezdni nadrzędnej) a tą.
+        const f = prevD >= 0 && dist > prevD ? (cap.half - prevD) / (dist - prevD) : 1;
+        cut = prevD >= 0 ? prevS + (s - prevS) * f : s;
+        break;
+      }
+      prevS = s;
+      prevD = dist;
+    }
+    out.set(o, cut);
+  }
+  byKey.set(key, out);
+  return out;
+}
+
 /** Prostopadła do osi w próbce k (w prawo od kierunku a → b), jednostkowa. */
 function normalAt(e: RoadEdge, k: number): [number, number] {
   const a = Math.max(0, k - 1);
@@ -226,13 +340,26 @@ function emitSegment(
   x0: number,
   z0: number,
   deck = false,
-  fa = 0,
-  fb = 1,
+  faOf: (o: number) => number = () => 0,
+  fbOf: (o: number) => number = () => 1,
+  barrier = true,
+  wA = 1,
+  wB = 1,
 ) {
-  // Końce odcinka: ułamki fa, fb cięciwy k → k2 (przycięcie na końcu jezdni).
+  // Końce odcinka: ułamki cięciwy k → k2 (przycięcie na końcu jezdni), osobno dla każdego przesunięcia od osi.
   const [m1x, m1z] = normalAt(e, k);
   const [m2x, m2z] = normalAt(e, k2);
   const lerp = (p: number, q: number, f: number) => p + (q - p) * f;
+  /** Punkt przesunięty o o metrów od osi w ułamku f odcinka (współrzędne chunku). */
+  const at = (f: number, o0: number): [number, number, number] => {
+    const nx = lerp(m1x, m2x, f);
+    const nz = lerp(m1z, m2z, f);
+    // Przewężenie: przesunięcia od osi skalowane płynnie wzdłuż odcinka.
+    const o = o0 * lerp(wA, wB, f);
+    return [lerp(e.xs[k]!, e.xs[k2]!, f) - x0 + nx * o, lerp(e.ys[k]!, e.ys[k2]!, f) + yOff, lerp(e.zs[k]!, e.zs[k2]!, f) - z0 + nz * o];
+  };
+  const fa = faOf(0);
+  const fb = fbOf(0);
   const n1x = lerp(m1x, m2x, fa);
   const n1z = lerp(m1z, m2z, fa);
   const n2x = lerp(m1x, m2x, fb);
@@ -247,24 +374,30 @@ function emitSegment(
   const dashOn = Math.floor(e.ss[k]! / 5) % 3 === 0;
 
   for (const s of strips) {
+    const a0 = Math.min(1, faOf(s.from));
+    const a1 = Math.min(1, faOf(s.to));
+    const b0 = Math.max(0, fbOf(s.from));
+    const b1 = Math.max(0, fbOf(s.to));
+    // Pas w całości poza końcem jezdni (po obu brzegach) pomijamy.
+    if ((a0 >= b0 && a1 >= b1) || (b0 <= 0 && b1 <= 0) || (a0 >= 1 && a1 >= 1)) continue;
     mb.color(s.dash && dashOn ? s.dash : s.color);
-    mb.quadUp([
-      [ax + n1x * s.from, ay, az + n1z * s.from],
-      [ax + n1x * s.to, ay, az + n1z * s.to],
-      [bx + n2x * s.to, by, bz + n2z * s.to],
-      [bx + n2x * s.from, by, bz + n2z * s.from],
-    ]);
+    mb.quadUp([at(a0, s.from), at(a1, s.to), at(Math.max(a1, b1), s.to), at(Math.max(a0, b0), s.from)]);
   }
 
   // Na moście zamiast ścianek nasypu jest płyta (emitDeck).
   if (!deck) {
     mb.color(EMBANKMENT);
     for (const o of [strips[0]!.from, strips[strips.length - 1]!.to]) {
-      wall(mb, ax + n1x * o, ay, az + n1z * o, bx + n2x * o, by, bz + n2z * o, depth);
+      const f0 = Math.min(1, faOf(o));
+      const f1 = Math.max(f0, Math.min(1, fbOf(o)));
+      if (f1 <= f0) continue;
+      const p = at(f0, o);
+      const q = at(f1, o);
+      wall(mb, p[0], p[1], p[2], q[0], q[1], q[2], depth);
     }
   }
 
-  if (e.kind === 'highway' && lod <= 1) {
+  if (e.kind === 'highway' && lod <= 1 && barrier) {
     // Betonowa bariera w pasie rozdziału: dwie ściany i wierzch.
     mb.color(BARRIER);
     const h = BARRIER_HEIGHT;

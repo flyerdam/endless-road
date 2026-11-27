@@ -1,7 +1,7 @@
 import { smoothstep } from '../core/math';
 import { CHUNK_SIZE, LOD_RESOLUTION } from './constants';
 import { junctionShape } from './junctionGeometry';
-import { onDeck, ROAD_SPECS, type RoadEdge, type RoadKind, type RoadNetwork } from './roads';
+import { onDeck, ROAD_SPECS, widthFactor, type RoadEdge, type RoadKind, type RoadNetwork } from './roads';
 
 /** Bok kubełka indeksu przestrzennego (m). */
 const BUCKET = 32;
@@ -27,6 +27,10 @@ const KIND_OF_CODE = ['national', 'highway', 'junction', 'local', 'regional', 'r
  */
 const LEVEL_UP = 4;
 const LEVEL_DOWN = 4.5;
+
+/** Bufory robocze mieszania wpływu kilku dróg (wspólne: heightAt nie jest współbieżne). */
+const fQ: number[] = [];
+const order: number[] = [];
 
 export type RoadHitKind = RoadKind | 'junction';
 
@@ -66,6 +70,12 @@ export class RoadField {
   private readonly capIds: number[] = [];
   private readonly capD: number[] = [];
   private readonly capY: number[] = [];
+  /** Bufory robocze heightAt: najsilniejszy wpływ (nasyp, wykop) każdej drogi. */
+  private readonly fillIds: number[] = [];
+  private readonly fillW: number[] = [];
+  private readonly fillD: number[] = [];
+  private readonly fillY: number[] = [];
+  private readonly fillE: number[] = [];
   private nextRoadId = 0;
   private readonly buckets: number[][];
   private readonly nb: number;
@@ -97,10 +107,15 @@ export class RoadField {
       const { trimA, trimB } = e;
       const id = this.nextRoadId++;
       for (let k = 0; k < e.count - 1; k++) {
-        const barrier = e.kind === 'highway' && e.ss[k + 1]! > trimA && e.ss[k]! < trimB;
+        // Trzon węzła trąbkowego za miejscem, w którym się kończy, nie istnieje.
+        if (e.kind === 'highway' && (e.ss[k + 1]! <= trimA - 2 || e.ss[k]! >= trimB + 2)) continue;
         const mid = (e.ss[k]! + e.ss[k + 1]!) / 2;
+        // Przewężenie na końcu autostrady: węższa jezdnia, bez bariery.
+        const wf = widthFactor(e, mid);
+        const barrier = e.kind === 'highway' && wf === 1 && e.ss[k + 1]! > trimA && e.ss[k]! < trimB;
         const deck = onDeck(e, mid);
-        this.add(e.xs[k]!, e.zs[k]!, e.xs[k + 1]!, e.zs[k + 1]!, e.ys[k]!, e.ys[k + 1]!, inner, outer, spec.halfWidth, KIND_CODE[e.kind], barrier, id, deck);
+        const half = spec.halfWidth * wf;
+        this.add(e.xs[k]!, e.zs[k]!, e.xs[k + 1]!, e.zs[k + 1]!, e.ys[k]!, e.ys[k + 1]!, inner - spec.halfWidth + half, outer - spec.halfWidth + half, half, KIND_CODE[e.kind], barrier, id, deck);
       }
     }
     for (const p of pads.values()) {
@@ -161,10 +176,13 @@ export class RoadField {
     const ids = this.capIds;
     const capD = this.capD;
     const capY = this.capY;
+    const fIds = this.fillIds;
+    const fW = this.fillW;
+    const fD = this.fillD;
+    const fY = this.fillY;
+    const fE = this.fillE;
     let roads = 0;
-    let bestW = 0;
-    let bestD = Infinity;
-    let bestY = 0;
+    let fills = 0;
 
     for (const o of bucket) {
       const ax = s[o]!;
@@ -178,8 +196,8 @@ export class RoadField {
       const pz = z - (az + dz * t);
       const d = Math.sqrt(px * px + pz * pz);
       const y = s[o + 4]! + (s[o + 5]! - s[o + 4]!) * t;
+      const id = s[o + 11]!;
       if (d <= s[o + 8]! + extra) {
-        const id = s[o + 11]!;
         let r = 0;
         while (r < roads && ids[r] !== id) r++;
         if (r === roads) {
@@ -197,13 +215,47 @@ export class RoadField {
       if (d >= outer || s[o + 12] === 1) continue;
       const inner = s[o + 6]!;
       const w = d <= inner ? 1 : 1 - smoothstep(inner, outer, d);
-      if (w > bestW || (w === bestW && (d < bestD || (d === bestD && y < bestY)))) {
-        bestW = w;
-        bestD = d;
-        bestY = y;
+      // Dla każdej drogi jej najsilniejszy wpływ (pełny porządek: wynik nie zależy od kolejności odcinków).
+      let r = 0;
+      while (r < fills && fIds[r] !== id) r++;
+      if (r === fills) {
+        fIds[r] = id;
+        fW[r] = w;
+        fD[r] = d;
+        fY[r] = y;
+        fE[r] = d - s[o + 8]!;
+        fills++;
+      } else if (w > fW[r]! || (w === fW[r]! && (d < fD[r]! || (d === fD[r]! && y < fY[r]!)))) {
+        fW[r] = w;
+        fD[r] = d;
+        fY[r] = y;
+        fE[r] = d - s[o + 8]!;
       }
     }
-    let h = bestW === 0 ? raw : raw + (bestY - raw) * bestW;
+    let h = raw;
+    if (fills === 1) h = raw + (fY[0]! - raw) * fW[0]!;
+    else if (fills > 1) {
+      // Kilka dróg: wysokość docelowa to średnia ich wysokości ważona wpływem i bliskością
+      // nawierzchni, więc teren między nimi łagodnie przechodzi z jednej w drugą, zamiast
+      // tworzyć uskok tam, gdzie zaczyna wygrywać inna droga (np. ulica wychodząca z placu).
+      let maxW = 0;
+      for (let r = 0; r < fills; r++) {
+        const e = fE[r]! > 0 ? 1 + fE[r]! : 1;
+        fQ[r] = fW[r]! / (e * e * e);
+        if (fW[r]! > maxW) maxW = fW[r]!;
+      }
+      // Sumujemy w ustalonej kolejności (po wadze i wysokości): ten sam wynik w każdym chunku.
+      order.length = fills;
+      for (let r = 0; r < fills; r++) order[r] = r;
+      order.sort((p, q) => fQ[p]! - fQ[q]! || fY[p]! - fY[q]!);
+      let sq = 0;
+      let sy = 0;
+      for (const r of order) {
+        sq += fQ[r]!;
+        sy += fQ[r]! * fY[r]!;
+      }
+      if (sq > 0) h = raw + (sy / sq - raw) * maxW;
+    }
     for (let r = 0; r < roads; r++) if (capY[r]! < h) h = capY[r]!;
     return h;
   }

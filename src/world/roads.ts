@@ -2,7 +2,7 @@ import { BoundedCache } from '../core/cache';
 import { REGION_SIZE } from './constants';
 import { EDGE_REACH, MIN_ROAD_Y, RegionGrid, segmentRectDist2, type LinkKind, type RegionNode } from './regions';
 import { MAX_ROUTE_DEVIATION, ROUTING, routeEdge, type Chord } from './edgeRouting';
-import { computeLayout, LEVEL_HEIGHT, pairOf, RAMP_REACH, rampApproach, type NodeLayout, type ThroughPair } from './junctions';
+import { computeLayout, LEVEL_HEIGHT, pairOf, RAMP_REACH, rampApproach, STEM_CUT, type NodeLayout, type ThroughPair } from './junctions';
 import { JUNCTION_TRIM } from './roadProfile';
 import type { Terrain } from './terrain';
 
@@ -76,6 +76,22 @@ export const ROAD_SPECS: Record<RoadKind, RoadSpec> = {
  * od cięciwy plus pobocze, skarpa i rdzeń terenu (m).
  */
 const EDGE_MARGIN = MAX_ROUTE_DEVIATION + 100;
+
+/** Długość przewężenia autostrady do przekroju drogi krajowej (m). */
+export const TAPER_LENGTH = 90;
+
+/**
+ * Szerokość przekroju w miejscu s jako ułamek pełnej (1 = autostrada,
+ * halfWidth drogi krajowej / autostrady = koniec autostrady).
+ */
+export function widthFactor(e: RoadEdge, s: number): number {
+  if (e.taperA === undefined && e.taperB === undefined) return 1;
+  const narrow = ROAD_SPECS.national.halfWidth / ROAD_SPECS.highway.halfWidth;
+  let f = 1;
+  if (e.taperA !== undefined) f = Math.min(f, narrow + (1 - narrow) * Math.max(0, Math.min(1, (s - e.taperA) / TAPER_LENGTH)));
+  if (e.taperB !== undefined) f = Math.min(f, narrow + (1 - narrow) * Math.max(0, Math.min(1, (e.taperB - s) / TAPER_LENGTH)));
+  return f;
+}
 
 /** Czy miejsce s drogi leży na płycie mostu (końce przy węzłach albo most w środku). */
 export function onDeck(e: RoadEdge, s: number): boolean {
@@ -166,6 +182,20 @@ export interface RoadEdge {
   /** Jezdnię rysujemy od trimA do trimB metrów długości (place, wloty ulic). */
   trimA: number;
   trimB: number;
+  /**
+   * Koniec drogi dochodzący do jezdni innej drogi (skrzyżowanie T): jezdnia
+   * kończy się dokładnie na jej krawędzi (half m od osi), każdy pas osobno,
+   * więc ukośny wlot nie zachodzi narożnikiem na jezdnię nadrzędną.
+   */
+  capA?: EndCap;
+  capB?: EndCap;
+  /**
+   * Autostrada kończąca się w węźle bez innej autostrady: na odcinku s < taperA
+   * (albo s > taperB) ma przekrój drogi krajowej, a przed nim zwęża się na
+   * długości TAPER_LENGTH (koniec autostrady zamiast pasa rozdziału na placu).
+   */
+  taperA?: number;
+  taperB?: number;
   /** Próbki osi drogi: x, z, wysokość jezdni, przebyta długość. */
   xs: Float64Array;
   zs: Float64Array;
@@ -177,6 +207,12 @@ export interface RoadEdge {
   maxX: number;
   minZ: number;
   maxZ: number;
+}
+
+/** Droga nadrzędna, na której krawędzi kończy się jezdnia (patrz RoadEdge.capA). */
+export interface EndCap {
+  edge: RoadEdge;
+  half: number;
 }
 
 /** Zjazd albo wjazd: z którym węzłem i którą autostradą się łączy. */
@@ -295,6 +331,8 @@ export class RoadNetwork {
         const e2 = this.edge(i, j, nb[0], nb[1], link.kind, link.routes);
         return [{ edge: e2, dir: away(e2), startS: startOf(e2, away(e2)), branch: 0 }, ...branches];
       }
+      // Trzon węzła trąbkowego nie dochodzi do placu: dalej tylko łącznicami.
+      if (L.stems.some((t) => t.link.i === other.i && t.link.j === other.j)) return branches;
     }
     const out: Continuation[] = [...branches];
     for (const l of L.ground) {
@@ -398,13 +436,18 @@ export class RoadNetwork {
     const spanOf = (p: ThroughPair | null, ni: number, nj: number) => (p ? (p.a[0] === ni && p.a[1] === nj ? p.spanA : p.spanB) : 0);
     const spanA = spanOf(pairA, i2, j2);
     const spanB = spanOf(pairB, i1, j1);
+    // Trzon węzła trąbkowego (autostrada bez pary) kończy się przed węzłem.
+    const stemA = kind === 'highway' && LA.stems.some((t) => t.link.i === i2 && t.link.j === j2);
+    const stemB = kind === 'highway' && LB.stems.some((t) => t.link.i === i1 && t.link.j === j1);
     // Płaski odcinek przy węźle: plac, płyta mostu albo przejazd pod mostem.
-    const flatEnd = (L: NodeLayout, pair: ThroughPair | null, span: number, ri: number, rj: number) => {
+    const flatEnd = (L: NodeLayout, pair: ThroughPair | null, span: number, ri: number, rj: number, stem: boolean) => {
       if (pair) return pair.level > 0 ? span + 6 : 0;
+      // Trzon dochodzi do miejsca rozejścia łącznic na wysokości węzła (łącznice wznoszą się nad węzeł).
+      if (stem) return STEM_CUT + 40;
       return Math.max(this.junctionRadius(ri, rj) + FLAT_END, L.maxSpan > 0 ? L.maxSpan + 25 : 0);
     };
-    const flatA = flatEnd(LA, pairA, spanA, i1, j1);
-    const flatB = flatEnd(LB, pairB, spanB, i2, j2);
+    const flatA = flatEnd(LA, pairA, spanA, i1, j1, stemA);
+    const flatB = flatEnd(LB, pairB, spanB, i2, j2, stemB);
 
     const ctrl = routeEdge(this.terrain, a.x, a.z, b.x, b.z, spec.maxGrade, ROUTING[kind], this.chordsNear(i1, j1, i2, j2));
     const path = sampleHermite(ctrl, tA, tB);
@@ -462,11 +505,37 @@ export class RoadNetwork {
     }
 
     // Autostrada przelotowa nie kończy się na placu: obie krawędzie stykają się w węźle.
-    const trimA = pairA ? 0 : this.junctionRadius(i1, j1) * JUNCTION_TRIM;
-    const trimB = length - (pairB ? 0 : this.junctionRadius(i2, j2) * JUNCTION_TRIM);
+    // Trzon węzła trąbkowego kończy się STEM_CUT m przed węzłem (dalej łącznice).
+    const trimA = stemA ? STEM_CUT : pairA ? 0 : this.junctionRadius(i1, j1) * JUNCTION_TRIM;
+    const trimB = length - (stemB ? STEM_CUT : pairB ? 0 : this.junctionRadius(i2, j2) * JUNCTION_TRIM);
+    // Autostrada bez pary i bez trzonu (jedyna autostrada w węźle) przechodzi przed nim w drogę krajową.
+    const endA = kind === 'highway' && !pairA && !stemA;
+    const endB = kind === 'highway' && !pairB && !stemB;
     const deckA = pairA && pairA.level > 0 ? spanA : 0;
     const deckB = pairB && pairB.level > 0 ? length - spanB : Infinity;
-    return { id, kind, a, b, routes, deckA, deckB, trimA, trimB, xs: path.xs, zs: path.zs, ys: profile, ss, count: n, length, minX, maxX, minZ, maxZ };
+    return {
+      id,
+      kind,
+      a,
+      b,
+      routes,
+      deckA,
+      deckB,
+      trimA,
+      trimB,
+      ...(endA ? { taperA: Math.min(STEM_CUT, length * 0.3) } : {}),
+      ...(endB ? { taperB: length - Math.min(STEM_CUT, length * 0.3) } : {}),
+      xs: path.xs,
+      zs: path.zs,
+      ys: profile,
+      ss,
+      count: n,
+      length,
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+    };
   }
 
   /**
@@ -501,10 +570,6 @@ export class RoadNetwork {
           }
           return [q.x + nx * lat * slot.lateral, q.z + nz * lat * slot.lateral];
         };
-        const local = (along: number, lat: number): [number, number] => [
-          N.x + p.tx * along * slot.side + rx * lat * slot.lateral,
-          N.z + p.tz * along * slot.side + rz * lat * slot.lateral,
-        ];
         const [bx, bz] = rampApproach(p, slot);
         // Koniec zjazdu: skrzyżowanie T na drodze poprzecznej po stronie zjazdu
         // (jak w prawdziwym węźle typu romb), a gdy takiej nie ma, plac w węźle.
@@ -512,9 +577,11 @@ export class RoadNetwork {
         const pts: [number, number][] = [onHighway(reach, 7.3), onHighway(reach - 110, 19), onHighway(reach - 230, 31)];
         if (terminal) {
           const t = terminal.point;
-          pts.push(local(120, 46), [t.x + p.tx * slot.side * 22, t.z + p.tz * slot.side * 22], [t.x, t.z]);
+          // Punkty przy autostradzie liczymy względem jej rzeczywistego przebiegu (para może
+          // być wygięta), żeby zjazd nigdy nie wszedł pod nią poza płytą mostu.
+          pts.push(onHighway(120, 46), [t.x + p.tx * slot.side * 22, t.z + p.tz * slot.side * 22], [t.x, t.z]);
         } else {
-          pts.push(local(95, 40), [N.x + bx * (R + 16), N.z + bz * (R + 16)], [N.x + bx * R * JUNCTION_TRIM, N.z + bz * R * JUNCTION_TRIM]);
+          pts.push(onHighway(95, 40), [N.x + bx * (R + 16), N.z + bz * (R + 16)], [N.x + bx * R * JUNCTION_TRIM, N.z + bz * R * JUNCTION_TRIM]);
         }
         if (!slot.exit) pts.reverse();
         const path = sampleHermite(pts, null, null);
@@ -539,6 +606,25 @@ export class RoadNetwork {
         }
         const spec = ROAD_SPECS.ramp;
         limitGrade(ys, ss, spec.maxGrade, y0, y1, slot.exit ? 0 : 30, slot.exit ? 30 : 0);
+        // Inna droga naziemna na drodze zjazdu: przejazd mostem (stożek wokół przecięcia),
+        // a gdy most się nie mieści, zjazdu w tej ćwiartce nie ma (bez skrzyżowania w poziomie).
+        const others = L.ground
+          .filter((l) => l.kind !== 'highway')
+          .map((l) => this.edge(i, j, l.i, l.j, l.kind, l.routes))
+          .filter((e) => !terminal || e.id !== terminal.edge.id);
+        const bridges: [number, number][] = [];
+        let blocked = false;
+        for (const c of crossingsOf(path.xs, path.zs, ss, others)) {
+          // Przecięcia na samym placu (koniec zjazdu w węźle) nie liczymy.
+          const fromPlaza = terminal ? Infinity : slot.exit ? length - c.s : c.s;
+          if (fromPlaza < R + 20) continue;
+          const need = c.y + BRIDGE_CLEARANCE;
+          for (let k = 0; k < n; k++) ys[k] = Math.max(ys[k]!, need - spec.maxGrade * Math.abs(ss[k]! - c.s));
+          const w = (c.half + 4) / Math.max(c.sin, 0.35) + 3;
+          bridges.push([c.s - w, c.s + w]);
+          if (ys[0]! > y0 + 0.05 || ys[n - 1]! > y1 + 0.05) blocked = true;
+        }
+        if (blocked) continue;
         const profile = smooth(ys, PROFILE_ROUNDING);
         profile[0] = y0;
         profile[n - 1] = y1;
@@ -578,10 +664,12 @@ export class RoadNetwork {
             highwayDir: slot.exit ? (-awayFromNode as 1 | -1) : awayFromNode,
             road: terminal ? { edge: terminal.edge, s: terminal.s } : null,
           },
+          bridges: bridges.length > 0 ? bridges : undefined,
           // Pierwsze metry zjazdu (i ostatnie wjazdu) leżą na poboczu autostrady;
           // przy drodze poprzecznej jezdnia zjazdu zaczyna się od jej krawędzi.
           trimA: slot.exit ? 45 : roadHalf,
           trimB: slot.exit ? length - roadHalf : length - 45,
+          ...(terminal ? (slot.exit ? { capB: { edge: terminal.edge, half: roadHalf } } : { capA: { edge: terminal.edge, half: roadHalf } }) : {}),
           xs: path.xs,
           zs: path.zs,
           ys: profile,
@@ -641,15 +729,70 @@ export class RoadNetwork {
       away: 1 | -1;
     }
     const partner = (a: Arm) => arms.find((b) => b !== a && a.pair !== null && b.pair === a.pair) ?? null;
+    /** Para przelotowa, do której prowadzi trzon węzła trąbkowego (null, gdy ramię nie jest trzonem). */
+    const stemPair = (a: Arm): ThroughPair | null => {
+      const t = L.stems.find((st) => st.link.i === a.l.i && st.link.j === a.l.j);
+      return t ? L.pairs[t.pair]! : null;
+    };
+    // Autostrady przelotowe i plac: łącznice węzła trąbkowego przechodzą nad nimi.
+    const through = arms.filter((a) => a.pair !== null).map((a) => a.e);
+    // Promień placu z zapasem na rondo (wyspa do 12 m + jezdnia okrężna; junctionGeometry.ts).
+    const plazaR = L.plaza > 0 ? Math.max(L.plaza, 20) : 0;
+    // Nad placem i płytami mostów w węźle łącznica biegnie po moście.
+    const deckR = Math.max(L.maxSpan, plazaR + 40) + 30;
+    const R = 65;
+    /** Środek pętli w ćwiartce między kierunkami (ax, az) i (bx, bz) wychodzącymi z węzła. */
+    const loopCenter = (ax: number, az: number, bx: number, bz: number): { C: [number, number]; along: number } => {
+      const cos = ax * bx + az * bz;
+      const sinHalf = Math.sqrt(Math.max(0, (1 - cos) / 2));
+      const cosHalf = Math.sqrt(Math.max(0, (1 + cos) / 2));
+      const dist = Math.min(280, (R + 48) / Math.max(sinHalf, 0.3));
+      let cx = ax + bx;
+      let cz = az + bz;
+      const cl = Math.sqrt(cx * cx + cz * cz) || 1;
+      cx /= cl;
+      cz /= cl;
+      return { C: [N.x + cx * dist, N.z + cz * dist], along: dist * cosHalf };
+    };
+    /** Pięć punktów pętli (5 × 45°) wokół C, zaczynając od kierunku jazdy e0 → e1. */
+    const loopPoints = (C: [number, number], e0: [number, number, number], e1: [number, number, number]): [number, number][] => {
+      let ux = e1[0] - C[0];
+      let uz = e1[1] - C[1];
+      const ul = Math.sqrt(ux * ux + uz * uz) || 1;
+      ux /= ul;
+      uz /= ul;
+      // Kierunek obrotu: pierwszy krok po okręgu kontynuuje jazdę od e0 do e1.
+      const sense = -uz * (e1[0] - e0[0]) + ux * (e1[1] - e0[1]) > 0 ? 1 : -1;
+      const out: [number, number][] = [];
+      for (let k = 1; k <= 5; k++) {
+        // Obrót o 45°: (u + u⊥)·√½, bez funkcji trygonometrycznych.
+        const px = -uz * sense;
+        const pz = ux * sense;
+        const nx = (ux + px) * Math.SQRT1_2;
+        const nz = (uz + pz) * Math.SQRT1_2;
+        ux = nx;
+        uz = nz;
+        out.push([C[0] + ux * R, C[1] + uz * R]);
+      }
+      return out;
+    };
     for (const X of arms) {
       for (const Y of arms) {
         if (X === Y || (X.pair && X.pair === Y.pair)) continue;
+        const stemX = stemPair(X);
+        const stemY = stemPair(Y);
+        // Trzon łączy się tylko ze swoją parą (dalej jej łącznicami).
+        if ((stemX && Y.pair !== stemX) || (stemY && X.pair !== stemY) || (stemX && stemY)) continue;
         if (X.e.length < 1000 || Y.e.length < 1000) continue;
         // Skręt w prawo: Y leży po prawej stronie jazdy do węzła (kierunek −dX).
         const right = Y.dx * X.dz + Y.dz * -X.dx > 0;
         let S: End;
         let T: End;
         const middle: [number, number][] = [];
+        // Łącznica węzła trąbkowego zaczyna się (albo kończy) jako przedłużenie jezdni trzonu.
+        let stemStart = false;
+        let stemEnd = false;
+        let tee = false;
         if (right) {
           // Łącznica zewnętrzna w klinie między X a Y, z dala od pętli.
           S = { arm: X, dist: Math.min(RAMP_REACH, X.e.length * 0.32), away: -1 };
@@ -658,6 +801,54 @@ export class RoadNetwork {
           const bz = X.dz + Y.dz;
           const bl = Math.sqrt(bx * bx + bz * bz) || 1;
           middle.push([N.x + (bx / bl) * 300, N.z + (bz / bl) * 300]);
+        } else if (stemX) {
+          // Trzon → autostrada po lewej (węzeł trąbkowy): jezdnia trzonu biegnie dalej
+          // prosto, mostem nad autostradą przelotową i placem, potem skręca w lewo
+          // szerokim łukiem wokół pętli i włącza się do autostrady Y za węzłem.
+          tee = true;
+          stemStart = true;
+          const ux = X.dx;
+          const uz = X.dz;
+          // Prawa strona jazdy do węzła (kierunek −u).
+          const rx = uz;
+          const rz = -ux;
+          const lc = loopCenter(Y.dx, Y.dz, -ux, -uz);
+          const far = lc.along + R + 70;
+          S = { arm: X, dist: STEM_CUT, away: -1 };
+          T = { arm: Y, dist: lc.along + R + 330, away: 1 };
+          const cx = lc.C[0] - N.x;
+          const cz = lc.C[1] - N.z;
+          const cl = Math.sqrt(cx * cx + cz * cz) || 1;
+          const side = onArm(Y, lc.along + R + 120, 45, 1);
+          middle.push(
+            [N.x + ux * 60 + rx * 8, N.z + uz * 60 + rz * 8],
+            [N.x - ux * 60 + rx * 8, N.z - uz * 60 + rz * 8],
+            [N.x - ux * far + rx * 8, N.z - uz * far + rz * 8],
+            [lc.C[0] + (cx / cl) * (R + 95), lc.C[1] + (cz / cl) * (R + 95)],
+            [side[0], side[1]],
+          );
+        } else if (stemY) {
+          // Autostrada X → trzon (lewy skręt): przez węzeł na ramię Xp, zjazd w prawo
+          // i pętla w ćwiartce między Xp a przedłużeniem trzonu, dalej prosto mostem
+          // nad autostradą i placem na jezdnię trzonu.
+          const Xp = partner(X);
+          if (!Xp) continue;
+          tee = true;
+          stemEnd = true;
+          const ux = Y.dx;
+          const uz = Y.dz;
+          // Prawa strona jazdy od węzła wzdłuż trzonu (kierunek +u).
+          const rx = -uz;
+          const rz = ux;
+          S = { arm: Xp, dist: 150, away: 1 };
+          T = { arm: Y, dist: STEM_CUT, away: 1 };
+          const lc = loopCenter(Xp.dx, Xp.dz, -ux, -uz);
+          middle.push(...loopPoints(lc.C, onArm(Xp, 150, 7.3, 1), onArm(Xp, 240, 22, 1)));
+          middle.push(
+            [N.x - ux * 120 + rx * 8, N.z - uz * 120 + rz * 8],
+            [N.x - ux * 40 + rx * 8, N.z - uz * 40 + rz * 8],
+            [N.x + ux * 60 + rx * 8, N.z + uz * 60 + rz * 8],
+          );
         } else {
           // Skręt w lewo jak w koniczynie: za węzłem zjazd w prawo z autostrady X
           // (ramię przelotowe Xp), pętla 270° w ćwiartce między Xp a Yp i włączenie
@@ -667,41 +858,19 @@ export class RoadNetwork {
           if (!Xp || !Yp) continue;
           S = { arm: Xp, dist: 150, away: 1 };
           T = { arm: Yp, dist: 150, away: -1 };
-          const cos = Xp.dx * Yp.dx + Xp.dz * Yp.dz;
-          const sinHalf = Math.sqrt(Math.max(0, (1 - cos) / 2));
-          const R = 65;
-          const dist = Math.min(280, (R + 48) / Math.max(sinHalf, 0.3));
-          let cx = Xp.dx + Yp.dx;
-          let cz = Xp.dz + Yp.dz;
-          const cl = Math.sqrt(cx * cx + cz * cz) || 1;
-          cx /= cl;
-          cz /= cl;
-          const C: [number, number] = [N.x + cx * dist, N.z + cz * dist];
-          const e1 = onArm(Xp, 240, 22, 1);
-          const e0 = onArm(Xp, 150, 7.3, 1);
-          let ux = e1[0] - C[0];
-          let uz = e1[1] - C[1];
-          const ul = Math.sqrt(ux * ux + uz * uz) || 1;
-          ux /= ul;
-          uz /= ul;
-          // Kierunek obrotu: pierwszy krok po okręgu kontynuuje jazdę od e0 do e1.
-          const sense = -uz * (e1[0] - e0[0]) + ux * (e1[1] - e0[1]) > 0 ? 1 : -1;
-          for (let k = 1; k <= 5; k++) {
-            // Obrót o 45°: (u + u⊥)·√½, bez funkcji trygonometrycznych.
-            const px = -uz * sense;
-            const pz = ux * sense;
-            const nx = (ux + px) * Math.SQRT1_2;
-            const nz = (uz + pz) * Math.SQRT1_2;
-            ux = nx;
-            uz = nz;
-            middle.push([C[0] + ux * R, C[1] + uz * R]);
-          }
+          const lc = loopCenter(Xp.dx, Xp.dz, Yp.dx, Yp.dz);
+          middle.push(...loopPoints(lc.C, onArm(Xp, 150, 7.3, 1), onArm(Xp, 240, 22, 1)));
         }
-        const start = onArm(S.arm, S.dist, 7.3, S.away);
+        // Jezdnia trzonu przechodzi w łącznicę na środku pasa ruchu (6 m od osi).
+        const start = onArm(S.arm, S.dist, stemStart ? 6 : 7.3, S.away);
         // Drugi punkt: 130 m dalej w kierunku jazdy po autostradzie źródłowej.
-        const second = onArm(S.arm, S.dist + (S.away === -1 ? -130 : 90), S.away === -1 ? 24 : 22, S.away);
-        const end = onArm(T.arm, T.dist, 7.3, T.away);
-        const before = onArm(T.arm, T.dist + (T.away === 1 ? -130 : 90), T.away === 1 ? 24 : 22, T.away);
+        const second = stemStart
+          ? onArm(S.arm, S.dist - 110, 7, S.away)
+          : onArm(S.arm, S.dist + (S.away === -1 ? -130 : 90), S.away === -1 ? 24 : 22, S.away);
+        const end = onArm(T.arm, T.dist, stemEnd ? 6 : 7.3, T.away);
+        const before = stemEnd
+          ? onArm(T.arm, T.dist - 110, 7, T.away)
+          : onArm(T.arm, T.dist + (T.away === 1 ? -130 : 90), T.away === 1 ? 24 : 22, T.away);
         const pts: [number, number][] = [[start[0], start[1]], [second[0], second[1]], ...middle, [before[0], before[1]], [end[0], end[1]]];
         const reachX = S.dist;
         const reachY = T.dist;
@@ -728,7 +897,21 @@ export class RoadNetwork {
         // Nad drogą naziemną łącznica wznosi się na most (stożek o nachyleniu łącznicy wokół przecięcia).
         const bridges: [number, number][] = [];
         const grade = ROAD_SPECS.ramp.maxGrade;
-        for (const c of crossingsOf(path.xs, path.zs, ss, under)) {
+        const crossings = crossingsOf(path.xs, path.zs, ss, tee ? [...under, ...through] : under);
+        if (tee) {
+          // Plac w węźle (nie jest drogą, więc dodajemy go osobno) i most nad całym środkiem węzła.
+          let kMin = 0;
+          let dMin = Infinity;
+          for (let k = 0; k < n; k++) {
+            const d = sqrtLen(path.xs[k]! - N.x, path.zs[k]! - N.z);
+            if (d < dMin) {
+              dMin = d;
+              kMin = k;
+            }
+          }
+          if (plazaR > 0 && dMin < plazaR + 10) crossings.push({ s: ss[kMin]!, y: N.y, half: plazaR, sin: 1 });
+        }
+        for (const c of crossings) {
           const need = c.y + BRIDGE_CLEARANCE;
           for (let k = 0; k < n; k++) ys[k] = Math.max(ys[k]!, need - grade * Math.abs(ss[k]! - c.s));
           const w = (c.half + 4) / Math.max(c.sin, 0.35) + 3;
@@ -740,6 +923,20 @@ export class RoadNetwork {
         profile[0] = y0;
         profile[n - 1] = y1;
         for (let k = 0; k < n; k++) if (profile[k]! < MIN_ROAD_Y) profile[k] = MIN_ROAD_Y;
+        if (tee) {
+          // Nad środkiem węzła (plac, płyty mostów, drogi naziemne) łącznica biegnie po
+          // moście wszędzie tam, gdzie jest wyraźnie nad terenem: bez nasypu w mieście.
+          let s0 = Infinity;
+          let s1 = -Infinity;
+          for (let k = 0; k < n; k++) {
+            const d = sqrtLen(path.xs[k]! - N.x, path.zs[k]! - N.z);
+            if (d < deckR && profile[k]! - this.terrain.heightAt(path.xs[k]!, path.zs[k]!) > 3) {
+              s0 = Math.min(s0, ss[k]!);
+              s1 = Math.max(s1, ss[k]!);
+            }
+          }
+          if (s1 > s0) bridges.push([s0, s1]);
+        }
         let minX = Infinity;
         let maxX = -Infinity;
         let minZ = Infinity;
@@ -773,8 +970,8 @@ export class RoadNetwork {
             road: null,
             target: { highway: T.arm.e, attachS: attachY, dir: dirOn(T) },
           },
-          trimA: 45,
-          trimB: length - 45,
+          trimA: stemStart ? 0 : 45,
+          trimB: stemEnd ? length : length - 45,
           xs: path.xs,
           zs: path.zs,
           ys: profile,
