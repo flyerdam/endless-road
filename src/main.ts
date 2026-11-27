@@ -13,7 +13,7 @@ import { createScene } from './render/scene';
 import { ChunkStreamer } from './render/streaming';
 import { MotorcycleModel, TruckModel, type VehicleModel } from './render/vehicleModels';
 import { ChunkWorkerPool } from './render/workerPool';
-import { loadSave, writeSave, type Discovery, type Quality } from './save';
+import { isCurrentDiscovery, loadSave, writeSave, type Discovery, type Quality } from './save';
 import { JournalView } from './ui/journal';
 import { MapView } from './ui/mapView';
 import { Menu } from './ui/menu';
@@ -97,7 +97,8 @@ const cruise = new Cruise((x, z) => {
 
 // --- Stan gry ---
 
-const save = loadSave();
+const loaded = loadSave();
+const save = loaded.data;
 /** Pozycja lokalnego (0, 0) sceny w świecie; zawsze wielokrotność CHUNK_SIZE. */
 const origin = { x: 0, z: 0 };
 let world: World = createWorld(0);
@@ -243,6 +244,8 @@ function setSeed(text: string, at?: { x: number; z: number; yaw?: number }) {
   lastJunction = '';
   const pose = at ? nearestRoadPose(world, at.x, at.z, at.yaw) : null;
   placeCar(pose ?? spawnPose(world));
+  worldLoading = true;
+  menu.setLoading(true);
   if (mode === 'fly') teleportFly(car.x, car.z);
   flyTravelled = 0;
   car.distance = 0;
@@ -297,9 +300,18 @@ function showToast(title: string, subtitle: string) {
 /** Wjazd do miejscowości: komunikat i (za pierwszym razem) wpis w dzienniku. */
 function enterPlace(s: Settlement) {
   const list = discoveries();
-  const known = list.some((d) => d.id === s.id);
+  const known = list.some((d) => d.id === s.id && isCurrentDiscovery(d));
   if (!known) {
-    list.push({ id: s.id, name: s.name, kind: settlementLabel(s), x: s.x, z: s.z, km: (save.distance[seedText] ?? 0) / 1000, at: Date.now() });
+    list.push({
+      id: s.id,
+      name: s.name,
+      kind: settlementLabel(s),
+      x: s.x,
+      z: s.z,
+      km: (save.distance[seedText] ?? 0) / 1000,
+      at: Date.now(),
+      generator: GENERATOR_VERSION,
+    });
   }
   if (s.kind === 'factory' && known) return;
   showToast(s.name, known ? settlementLabel(s) : `${settlementLabel(s)} · nowe odkrycie`);
@@ -337,7 +349,17 @@ function openMenu() {
   persist();
 }
 
+/** Świat wokół auta jeszcze się wczytuje (po starcie albo zmianie seeda). */
+let worldLoading = true;
+/** Gracz chciał ruszyć w trakcie wczytywania: ruszamy, gdy chunki będą gotowe. */
+let resumeWhenReady = false;
+
 function resume() {
+  if (worldLoading) {
+    resumeWhenReady = true;
+    menu.open();
+    return;
+  }
   menu.close();
   journal.close();
   paused = false;
@@ -470,6 +492,12 @@ if (new URLSearchParams(window.location.search).get('check') === 'determinism') 
   const returning = discoveries().length > 0 || (save.distance[seedText] ?? 0) > 0;
   menu.sync({ seed: seedText, vehicle: save.vehicle, quality: save.quality, sound: save.sound, continueLabel: returning ? 'Jedź dalej' : 'Ruszaj' });
   menu.open();
+  const urlVersion = params.get('v');
+  if (urlSeed !== null && urlVersion !== null && urlVersion !== String(GENERATOR_VERSION)) {
+    menu.say(`Link pochodzi z innej wersji świata (v${urlVersion}). Ten sam seed wygląda teraz inaczej; startujesz z najbliższej drogi.`, 12000);
+  } else if (urlSeed === null && loaded.worldChanged && returning) {
+    menu.say('Świat dostał nową wersję generatora. Jedziesz dalej od najbliższej drogi; dawne odkrycia zostały w dzienniku.', 12000);
+  }
 }
 
 // --- Pętla gry i statystyki ---
@@ -524,6 +552,14 @@ renderer.setAnimationLoop((now: number) => {
 
   const p = focus();
   streamer.update(p.x, p.z, p.fx, p.fz);
+  if (worldLoading && streamer.readyAround(car.x, car.z)) {
+    worldLoading = false;
+    menu.setLoading(false);
+    if (resumeWhenReady) {
+      resumeWhenReady = false;
+      resume();
+    }
+  }
   prefetch.update(world, p.x, p.z, p.fx, p.fz);
   signs.update(world, p.x, p.z, origin.x, origin.z, now);
   sound.update({

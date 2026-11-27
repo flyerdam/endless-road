@@ -145,6 +145,11 @@ body {
   font-size: 16px;
 }
 
+.card button:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
 .section {
   margin-top: 16px;
 }
@@ -225,6 +230,10 @@ details summary {
 #journal-list .kind {
   color: var(--muted);
   font-size: 12px;
+}
+
+#journal-list .old {
+  opacity: 0.55;
 }
 
 .map {

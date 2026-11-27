@@ -5,6 +5,15 @@ export default defineConfig({
     target: 'es2022',
     // Three.js sam w sobie waży ~550 kB; to oczekiwane.
     chunkSizeWarningLimit: 800,
+    rolldownOptions: {
+      output: {
+        // Three.js w osobnym pliku: zmienia się rzadko, więc przeglądarka trzyma go
+        // w cache między wydaniami gry (pliki z hashem mają cache na rok).
+        advancedChunks: {
+          groups: [{ name: 'three', test: /node_modules[\\/]three[\\/]/ }],
+        },
+      },
+    },
   },
   test: {
     include: ['tests/**/*.test.ts'],

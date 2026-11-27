@@ -180,6 +180,18 @@ export class ChunkStreamer {
     return out;
   }
 
+  /** Czy chunki wokół punktu (x, z) (±1 w każdą stronę) mają już geometrię. */
+  readyAround(x: number, z: number): boolean {
+    const cx = Math.floor(x / CHUNK_SIZE);
+    const cz = Math.floor(z / CHUNK_SIZE);
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (!this.entries.get(`${cx + dx},${cz + dz}`)?.mesh) return false;
+      }
+    }
+    return true;
+  }
+
   stats(): StreamerStats {
     let loaded = 0;
     for (const entry of this.entries.values()) if (entry.mesh) loaded++;

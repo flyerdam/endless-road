@@ -1,4 +1,4 @@
-import type { Discovery } from '../save';
+import { isCurrentDiscovery, type Discovery } from '../save';
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
 
@@ -20,8 +20,11 @@ export class JournalView {
     this.root.hidden = true;
   }
 
-  open(seed: string, entries: readonly Discovery[], km: number): void {
+  open(seed: string, all: readonly Discovery[], km: number): void {
     this.root.hidden = false;
+    // Liczymy tylko bieżący świat; wpisy z dawnych wersji generatora pokazujemy niżej, wyszarzone.
+    const entries = all.filter(isCurrentDiscovery);
+    const older = all.filter((d) => !isCurrentDiscovery(d));
     const towns = entries.filter((d) => d.kind !== 'zakład').length;
     this.summary.textContent =
       `Świat „${seed}”: ${towns} ${plural(towns, 'miejscowość', 'miejscowości', 'miejscowości')}, ` +
@@ -31,17 +34,20 @@ export class JournalView {
       const li = document.createElement('li');
       li.textContent = 'Jeszcze nic. Wjedź do pierwszej miejscowości.';
       this.list.append(li);
-      return;
     }
-    for (const d of [...entries].reverse()) {
-      const li = document.createElement('li');
-      li.append(`${d.name} `);
-      const kind = document.createElement('span');
-      kind.className = 'kind';
-      kind.textContent = `${d.kind} · ${d.km.toFixed(1)} km`;
-      li.append(kind);
-      this.list.append(li);
-    }
+    for (const d of [...entries].reverse()) this.list.append(this.row(d, ''));
+    for (const d of [...older].reverse()) this.list.append(this.row(d, ` · dawna wersja świata (v${d.generator ?? 1})`));
+  }
+
+  private row(d: Discovery, note: string): HTMLLIElement {
+    const li = document.createElement('li');
+    if (note) li.className = 'old';
+    li.append(`${d.name} `);
+    const kind = document.createElement('span');
+    kind.className = 'kind';
+    kind.textContent = `${d.kind} · ${d.km.toFixed(1)} km${note}`;
+    li.append(kind);
+    return li;
   }
 }
 

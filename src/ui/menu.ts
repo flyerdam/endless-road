@@ -20,10 +20,13 @@ export class Menu {
   private readonly seedInput = $<HTMLInputElement>('#seed-input');
   private readonly status = $<HTMLParagraphElement>('#menu-status');
   private readonly sound = $<HTMLInputElement>('#menu-sound');
+  private readonly continueButton = $<HTMLButtonElement>('#menu-continue');
+  private continueLabel = 'Ruszaj';
+  private loading = true;
   private statusTimer = 0;
 
   constructor(h: MenuHandlers) {
-    $<HTMLButtonElement>('#menu-continue').addEventListener('click', () => h.onContinue());
+    this.continueButton.addEventListener('click', () => h.onContinue());
     $<HTMLFormElement>('#seed-form').addEventListener('submit', (e) => {
       e.preventDefault();
       this.seedInput.blur();
@@ -61,13 +64,25 @@ export class Menu {
     this.mark('#menu-vehicle', String(state.vehicle));
     this.mark('#menu-quality', state.quality);
     this.sound.checked = state.sound;
-    $<HTMLButtonElement>('#menu-continue').textContent = state.continueLabel;
+    this.continueLabel = state.continueLabel;
+    this.showContinue();
   }
 
-  say(text: string): void {
+  /** Świat wokół auta jeszcze się wczytuje: przycisk startu czeka. */
+  setLoading(on: boolean): void {
+    this.loading = on;
+    this.showContinue();
+  }
+
+  private showContinue(): void {
+    this.continueButton.disabled = this.loading;
+    this.continueButton.textContent = this.loading ? 'Wczytywanie świata…' : this.continueLabel;
+  }
+
+  say(text: string, ms = 4000): void {
     this.status.textContent = text;
     window.clearTimeout(this.statusTimer);
-    this.statusTimer = window.setTimeout(() => (this.status.textContent = ''), 4000);
+    this.statusTimer = window.setTimeout(() => (this.status.textContent = ''), ms);
   }
 
   private choice(sel: string, cb: (value: string) => void) {

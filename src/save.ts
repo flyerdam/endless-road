@@ -11,6 +11,13 @@ export interface Discovery {
   km: number;
   /** Data odkrycia (ms od epoki). */
   at: number;
+  /** Wersja generatora, w której miejsce odkryto (brak = 1, sprzed tego pola). */
+  generator?: number;
+}
+
+/** Czy wpis dziennika pochodzi z bieżącej wersji świata. */
+export function isCurrentDiscovery(d: Discovery): boolean {
+  return (d.generator ?? 1) === GENERATOR_VERSION;
 }
 
 export type Quality = 'low' | 'medium' | 'high';
@@ -51,24 +58,45 @@ export function defaultSave(): SaveData {
   };
 }
 
-/** Wczytuje zapis; przy braku, błędzie albo starej wersji zwraca domyślny. */
-export function loadSave(): SaveData {
+/** Wynik wczytania zapisu. */
+export interface LoadedSave {
+  data: SaveData;
+  /**
+   * Zapis pochodzi z innej wersji generatora. Pozycja zostaje (gra stawia auto
+   * na najbliższej drodze nowego świata), dziennik też, ale jego wpisy dotyczą
+   * już nieistniejących miejsc.
+   */
+  worldChanged: boolean;
+}
+
+/** Zamienia surowy JSON z localStorage na poprawny zapis bieżącej wersji. */
+export function migrateSave(raw: string | null): LoadedSave {
+  if (!raw) return { data: defaultSave(), worldChanged: false };
   try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return defaultSave();
-    const data = JSON.parse(raw) as Partial<SaveData>;
-    if (data.version !== 1) return defaultSave();
+    const data = JSON.parse(raw) as Partial<SaveData> | null;
+    if (!data || typeof data !== 'object' || data.version !== 1) return { data: defaultSave(), worldChanged: false };
     const merged = { ...defaultSave(), ...data } as SaveData;
-    // Inna wersja generatora to inny świat: pozycja traci sens, dziennik zostaje.
-    if (merged.generator !== GENERATOR_VERSION) {
+    if (!Number.isFinite(merged.x) || !Number.isFinite(merged.z)) {
       merged.x = NaN;
       merged.z = NaN;
-      merged.generator = GENERATOR_VERSION;
     }
-    return merged;
+    const worldChanged = merged.generator !== GENERATOR_VERSION;
+    merged.generator = GENERATOR_VERSION;
+    return { data: merged, worldChanged };
   } catch {
-    return defaultSave();
+    return { data: defaultSave(), worldChanged: false };
   }
+}
+
+/** Wczytuje zapis; przy braku, błędzie albo nieznanym formacie zwraca domyślny. */
+export function loadSave(): LoadedSave {
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(KEY);
+  } catch {
+    // Zablokowany localStorage: gra startuje od zera.
+  }
+  return migrateSave(raw);
 }
 
 export function writeSave(data: SaveData): void {

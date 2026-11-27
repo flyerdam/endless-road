@@ -350,6 +350,7 @@ Każdy etap kończy się wdrożeniem na Netlify. Zmiany generatora podnoszą `GE
 - Three.js w osobnym pliku (lepszy cache przeglądarki) i ekran ładowania do czasu pierwszych chunków.
 - Pomiar płynności w przeglądarce. Determinizm sprawdzony w Firefoxie i Safari (`?check=determinism`).
 - **Gotowe gdy:** każdy push na GitHub sam się testuje i wdraża, a nowa wersja generatora nie psuje zapisu.
+- **Stan (27.11.2026):** repozytorium git z pierwszym commitem. Zapis i linki przeżywają zmianę generatora (pozycja trafia na najbliższą drogę, dawne odkrycia są wyszarzone w dzienniku). Three.js w osobnym pliku (gra 40 kB gzip, Three.js 142 kB gzip). Przycisk startu czeka na chunki wokół auta. Płynność w Chromium: ok. 160 FPS w 1920×1080 przy 134 km/h, najdłuższa klatka 12 ms w 30 s. Zostało: repozytorium na GitHubie z automatycznymi wdrożeniami oraz Firefox i Safari.
 
 ### Etap 2 — Silnik świata v2 (najważniejszy, kilka tygodni)
 Cel: świat, który z lotu ptaka i zza kierownicy przypomina prawdziwą sieć osadniczą i drogową.
