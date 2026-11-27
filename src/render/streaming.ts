@@ -173,7 +173,7 @@ export class ChunkStreamer {
           const d = f[o + 7]!;
           const reach = r + 0.5 * Math.sqrt(w * w + d * d);
           if ((bx - x) * (bx - x) + (bz - z) * (bz - z) > reach * reach) continue;
-          out.push({ x: bx, z: bz, ux: f[o + 2]!, uz: f[o + 3]!, vx: f[o + 4]!, vz: f[o + 5]!, w, d });
+          out.push({ x: bx, z: bz, ux: f[o + 2]!, uz: f[o + 3]!, vx: f[o + 4]!, vz: f[o + 5]!, w, d, base: f[o + 8]!, top: f[o + 9]! });
         }
       }
     }

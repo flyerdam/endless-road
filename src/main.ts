@@ -376,6 +376,10 @@ function openJournal() {
 }
 
 window.addEventListener('pointerdown', () => sound.start());
+// Prawy przycisk obraca kamerę: bez menu kontekstowego przeglądarki (poza polami tekstowymi).
+window.addEventListener('contextmenu', (e) => {
+  if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
+});
 
 window.addEventListener('keydown', (e) => {
   if (e.code === 'Escape') {

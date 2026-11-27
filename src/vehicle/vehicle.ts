@@ -350,6 +350,8 @@ export class Vehicle {
     if (!ground.buildings) return;
     const r = this.spec.halfWidth + 0.4;
     for (const b of ground.buildings(this.x, this.z, this.spec.halfLength + 1)) {
+      // Przeszkoda na innym poziomie (np. wyspa ronda pod wiaduktem) nie blokuje.
+      if (this.y > b.top + 0.3 || this.y < b.base - 4) continue;
       // Pozycja auta w układzie budynku: a wzdłuż (ux, uz), c wzdłuż (vx, vz).
       const dx = this.x - b.x;
       const dz = this.z - b.z;

@@ -58,17 +58,27 @@ export function emitSidewalks(mb: MeshBuilder, world: World, settlements: readon
         const nz = tx / tl;
         for (const side of [1, -1]) {
           const mid = half + SIDEWALK_WIDTH / 2;
-          const hit = world.roadAt(mx + nx * side * mid, mz + nz * side * mid);
-          if (hit && hit.inside > -0.3) continue;
-          const y0 = e.ys[k]! + yOff + CURB_HEIGHT;
-          const y1 = e.ys[k + 1]! + yOff + CURB_HEIGHT;
           const a = half * side;
           const b = (half + SIDEWALK_WIDTH) * side;
-          const P = (kk: number, o: number, y: number): [number, number, number] => [e.xs[kk]! + nx * o - x0, y, e.zs[kk]! + nz * o - z0];
-          mb.color(SIDEWALK);
-          mb.quadUp([P(k, a, y0), P(k, b, y0), P(k + 1, b, y1), P(k + 1, a, y1)]);
-          mb.color(CURB);
-          mb.quad([P(k, a, y0 - CURB_HEIGHT - 0.1), P(k + 1, a, y1 - CURB_HEIGHT - 0.1), P(k + 1, a, y1), P(k, a, y0)]);
+          // Punkt na chodniku w ułamku t odcinka, o metrów od osi.
+          const P = (t: number, o: number, lift: number): [number, number, number] => [
+            e.xs[k]! + (e.xs[k + 1]! - e.xs[k]!) * t + nx * o - x0,
+            e.ys[k]! + (e.ys[k + 1]! - e.ys[k]!) * t + yOff + CURB_HEIGHT + lift,
+            e.zs[k]! + (e.zs[k + 1]! - e.zs[k]!) * t + nz * o - z0,
+          ];
+          // Kawałki ok. 1 m: chodnik kończy się na krawędzi jezdni, która go przecina.
+          const pieces = Math.max(1, Math.ceil(tl / 1.2));
+          for (let q = 0; q < pieces; q++) {
+            const t0 = q / pieces;
+            const t1 = (q + 1) / pieces;
+            const c = P((t0 + t1) / 2, mid * side, 0);
+            const hit = world.roadAt(c[0] + x0, c[2] + z0, c[1]);
+            if (hit && hit.inside > -0.3) continue;
+            mb.color(SIDEWALK);
+            mb.quadUp([P(t0, a, 0), P(t0, b, 0), P(t1, b, 0), P(t1, a, 0)]);
+            mb.color(CURB);
+            mb.quad([P(t0, a, -CURB_HEIGHT - 0.1), P(t1, a, -CURB_HEIGHT - 0.1), P(t1, a, 0), P(t0, a, 0)]);
+          }
         }
       }
     }

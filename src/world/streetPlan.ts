@@ -102,6 +102,16 @@ interface Vertex {
   plaza?: boolean;
 }
 
+/** Płaski wlot ulicy za krawędzią drogi, z której odchodzi (m). */
+const LANDING = 6;
+/** Płaski odcinek ulicy po obu stronach skrzyżowania ulic (m). */
+const KNOT_FLAT = 4;
+
+/** Długość płaskiego odcinka ulicy przy węźle v: skrzyżowanie leży na jednej wysokości. */
+function flatOf(v: Vertex): number {
+  return v.host || v.plaza ? v.hostHalf + LANDING : KNOT_FLAT;
+}
+
 interface Segment {
   a: number;
   b: number;
@@ -423,7 +433,8 @@ export function planStreets(o: StreetPlanOptions): StreetPlan {
     for (const sg of kept) {
       const A = verts[sg.a]!;
       const B = verts[sg.b]!;
-      const allowed = maxGrade * dist(A.x, A.z, B.x, B.z);
+      // Płaskie wloty przy obu węzłach skracają odcinek, na którym ulica może się wznosić.
+      const allowed = maxGrade * Math.max(1, dist(A.x, A.z, B.x, B.z) - flatOf(A) - flatOf(B));
       const diff = B.y - A.y;
       const excess = Math.abs(diff) - allowed;
       if (excess <= 1e-9) continue;
@@ -565,7 +576,7 @@ function buildStreet(id: string, vs: Vertex[], terrain: Terrain): RoadEdge | nul
     const piece = ys.slice(k0, k1 + 1);
     const pss = new Float64Array(k1 - k0 + 1);
     for (let q = k0; q <= k1; q++) pss[q - k0] = ss[q]! - ss[k0]!;
-    limitGrade(piece, pss, ROAD_SPECS.local.maxGrade, vs[s]!.y, vs[s + 1]!.y, 0, 0);
+    limitGrade(piece, pss, ROAD_SPECS.local.maxGrade, vs[s]!.y, vs[s + 1]!.y, flatOf(vs[s]!), flatOf(vs[s + 1]!));
     ys.set(piece, k0);
   }
 

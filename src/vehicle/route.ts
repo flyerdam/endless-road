@@ -72,6 +72,8 @@ function destinationOf(world: World, e: RoadEdge, dir: 1 | -1): string {
     const far = e.ramp.highwayDir === 1 ? h.b : h.a;
     return world.settlements.townName(far.i, far.j);
   }
+  // Zjazd prowadzi do miejscowości przy węźle.
+  if (e.ramp) return world.settlements.townName(e.ramp.i, e.ramp.j);
   const far = dir === 1 ? e.b : e.a;
   return Number.isFinite(far.i) ? world.settlements.townName(far.i, far.j) : '';
 }

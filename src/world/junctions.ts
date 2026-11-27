@@ -124,10 +124,8 @@ export function computeLayout(grid: RegionGrid, i: number, j: number): NodeLayou
 
   // 2. Poziomy.
   const base = ground.length > 0 ? 1 : 0;
-  const tier = grid.tier(i, j);
-  // Zjazd przy miasteczkach i większych miejscowościach, przy drogach krajowych
-  // i przy części wsi: na autostradzie wypada wtedy co ok. 8–12 km.
-  const exitWorthy = ground.length > 0 && (tier !== 'village' || ground.some((l) => l.kind !== 'regional') || grid.roll(i, j, 77) < 0.35);
+  // Zjazd w każdej miejscowości, przez którą autostrada przechodzi nad drogami naziemnymi.
+  const exitWorthy = ground.length > 0;
   const pairs: ThroughPair[] = chosen.map(({ p, q }, k) => {
     // Oś od a do b, gdzie a to sąsiad o mniejszym kluczu: ta sama para zawsze ma tę samą orientację.
     const [first, second] = p.j < q.j || (p.j === q.j && p.i < q.i) ? [p, q] : [q, p];
@@ -140,11 +138,35 @@ export function computeLayout(grid: RegionGrid, i: number, j: number): NodeLayou
   });
 
   // 3. Zjazdy w wolnych ćwiartkach par nad placem.
-  // W węźle kilku autostrad są łącznice autostrada–autostrada (roads.ts), więc
-  // zwykłe zjazdy do placu by się z nimi krzyżowały.
-  const manyHighways = hw.length >= 3;
+  // W węźle kilku autostrad są łącznice autostrada–autostrada (roads.ts): zjazd
+  // do miasta dostają tylko ćwiartki, przez które nie biegnie żadna łącznica
+  // (kierunki klinów łącznic w prawo i pętli skrętu w lewo, jak w roads.ts).
+  const occupied: [number, number][] = [];
+  if (hw.length >= 3) {
+    const partnerDir = (l: NodeLink): [number, number] | null => {
+      const c = chosen.find((c) => c.p === l || c.q === l);
+      return c ? dirOf(c.p === l ? c.q : c.p) : null;
+    };
+    const norm = (x: number, z: number): [number, number] => {
+      const len = Math.sqrt(x * x + z * z) || 1;
+      return [x / len, z / len];
+    };
+    for (const X of hw) {
+      for (const Y of hw) {
+        if (X === Y || chosen.some((c) => (c.p === X && c.q === Y) || (c.p === Y && c.q === X))) continue;
+        const [xx, xz] = dirOf(X);
+        const [yx, yz] = dirOf(Y);
+        if (yx * xz - yz * xx > 0) occupied.push(norm(xx + yx, xz + yz));
+        else {
+          const xp = partnerDir(X);
+          const yp = partnerDir(Y);
+          if (xp && yp) occupied.push(norm(xp[0] + yp[0], xp[1] + yp[1]));
+        }
+      }
+    }
+  }
   for (const p of pairs) {
-    if (p.level === 0 || !exitWorthy || manyHighways) continue;
+    if (p.level === 0 || !exitWorthy) continue;
     const rx = -p.tz;
     const rz = p.tx;
     const own = (l: NodeLink) => (l.i === p.a[0] && l.j === p.a[1]) || (l.i === p.b[0] && l.j === p.b[1]);
@@ -159,7 +181,7 @@ export function computeLayout(grid: RegionGrid, i: number, j: number): NodeLayou
           const s = dx * rx + dz * rz;
           // Inna droga w tej ćwiartce biegnąca blisko autostrady przecięłaby zjazd.
           return side * c > 0 && lateral * s > 0 && Math.abs(s) < 0.57;
-        });
+        }) || occupied.some(([dx, dz]) => side * (dx * p.tx + dz * p.tz) > -0.2 && lateral * (dx * rx + dz * rz) > -0.2);
         if (!blocked) p.ramps.push({ side, lateral, exit: side === -lateral });
       }
     }

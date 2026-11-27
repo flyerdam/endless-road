@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { seedFromString } from '../src/core/hash';
 import { LEVEL_HEIGHT } from '../src/world/junctions';
-import { samplePoint, type RoadEdge } from '../src/world/roads';
+import { onDeck, samplePoint, type RoadEdge } from '../src/world/roads';
+import { CHUNK_SIZE } from '../src/world/constants';
+import { buildObjectGeometry, FOOTPRINT_STRIDE } from '../src/world/objectGeometry';
+import { junctionShape } from '../src/world/junctionGeometry';
+import type { Footprint } from '../src/vehicle/ground';
+import { yawOf } from '../src/vehicle/vehicle';
 import { createWorld } from '../src/world/world';
 import { Cruise } from '../src/vehicle/cruise';
 import { worldGround } from '../src/vehicle/ground';
@@ -207,4 +212,94 @@ describe('węzły autostrada–autostrada', () => {
       expect(onAsphalt / steps).toBeGreaterThan(0.99);
     }, 60_000);
   }
+});
+
+describe('węzły w metropoliach i przy miejscowościach (seed polska)', () => {
+  const w = createWorld(seedFromString('polska'));
+
+  it('łącznice przechodzą nad drogami naziemnymi mostem z prześwitem', () => {
+    let crossings = 0;
+    for (let j = -10; j <= 10; j++) {
+      for (let i = -10; i <= 10; i++) {
+        if (w.roads.grid.links(i, j).filter((l) => l.kind === 'highway').length < 3) continue;
+        const ground = w.roads.edgesOfNode(i, j).filter((e) => e.kind !== 'highway');
+        for (const c of w.roads.rampsOf(i, j).filter((r) => r.ramp?.target)) {
+          for (const g of ground) {
+            for (let a = 0; a + 1 < c.count; a++) {
+              for (let b = 0; b + 1 < g.count; b++) {
+                const r1 = c.xs[a + 1]! - c.xs[a]!;
+                const r2 = c.zs[a + 1]! - c.zs[a]!;
+                const s1 = g.xs[b + 1]! - g.xs[b]!;
+                const s2 = g.zs[b + 1]! - g.zs[b]!;
+                const den = r1 * s2 - r2 * s1;
+                if (den === 0) continue;
+                const t = ((g.xs[b]! - c.xs[a]!) * s2 - (g.zs[b]! - c.zs[a]!) * s1) / den;
+                const u = ((g.xs[b]! - c.xs[a]!) * r2 - (g.zs[b]! - c.zs[a]!) * r1) / den;
+                if (t < 0 || t >= 1 || u < 0 || u >= 1) continue;
+                crossings++;
+                expect(onDeck(c, c.ss[a]!), c.id).toBe(true);
+                expect(c.ys[a]! - g.ys[b]!, c.id).toBeGreaterThan(6.5);
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(crossings).toBeGreaterThan(0);
+  });
+
+  it('autostrada ma zjazd w każdej miejscowości, nad której drogami przechodzi', () => {
+    let nodes = 0;
+    for (let j = -10; j <= 10; j++) {
+      for (let i = -10; i <= 10; i++) {
+        const hw = w.roads.grid.links(i, j).filter((l) => l.kind === 'highway');
+        const L = w.roads.layout(i, j);
+        if (hw.length !== 2 || L.ground.length === 0 || L.pairs.length !== 1) continue;
+        const short = w.roads.edgesOfNode(i, j).some((e) => e.kind === 'highway' && e.length < 1000);
+        if (short) continue;
+        nodes++;
+        expect(L.pairs[0]!.ramps.length, `${i},${j}`).toBeGreaterThan(0);
+      }
+    }
+    expect(nodes).toBeGreaterThan(20);
+  });
+
+  it('wyspa ronda pod wiaduktem nie zatrzymuje auta na moście (Chełmnik)', () => {
+    // Rondo pod autostradą przelotową.
+    let at: [number, number] | null = null;
+    for (let j = -10; j <= 10 && !at; j++) {
+      for (let i = -10; i <= 10 && !at; i++) {
+        if (junctionShape(w.roads, i, j)?.roundabout && w.roads.layout(i, j).pairs.some((p) => p.level > 0)) at = [i, j];
+      }
+    }
+    expect(at).not.toBeNull();
+    const [i, j] = at!;
+    const n = w.roads.grid.node(i, j);
+    // Obrysy przeszkód z geometrii obiektów (jak w grze, ze streamingu chunków).
+    const cx = Math.floor(n.x / CHUNK_SIZE);
+    const cz = Math.floor(n.z / CHUNK_SIZE);
+    const f = buildObjectGeometry(w, cx, cz, 0).footprints;
+    const prints: Footprint[] = [];
+    for (let o = 0; o < f.length; o += FOOTPRINT_STRIDE) {
+      prints.push({ x: f[o]! + cx * CHUNK_SIZE, z: f[o + 1]! + cz * CHUNK_SIZE, ux: f[o + 2]!, uz: f[o + 3]!, vx: f[o + 4]!, vz: f[o + 5]!, w: f[o + 6]!, d: f[o + 7]!, base: f[o + 8]!, top: f[o + 9]! });
+    }
+    const g = worldGround(w, (x, z, r) => prints.filter((p) => Math.hypot(p.x - x, p.z - z) < r + Math.hypot(p.w, p.d)));
+    const p = w.roads.layout(i, j).pairs.find((q) => q.level > 0)!;
+    for (const dir of [1, -1]) {
+      const tx = p.tx * dir;
+      const tz = p.tz * dir;
+      // Pas przy pasie rozdziału, który biegnie dokładnie nad wyspą ronda.
+      const car = new Vehicle(CAR);
+      car.place(n.x - tx * 150 - tz * 3.9, n.z - tz * 150 + tx * 3.9, yawOf(tx, tz), g);
+      car.speed = 25;
+      let minV = Infinity;
+      for (let t = 0; t < 10; t += DT) {
+        car.update(DT, { throttle: 0.5, brake: 0, steer: 0, handbrake: false }, g);
+        minV = Math.min(minV, car.speed);
+      }
+      expect(minV).toBeGreaterThan(12);
+      // Auto minęło węzeł.
+      expect((car.x - n.x) * tx + (car.z - n.z) * tz).toBeGreaterThan(50);
+    }
+  }, 60_000);
 });

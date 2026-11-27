@@ -77,6 +77,59 @@ export const ROAD_SPECS: Record<RoadKind, RoadSpec> = {
  */
 const EDGE_MARGIN = MAX_ROUTE_DEVIATION + 100;
 
+/** Czy miejsce s drogi leży na płycie mostu (końce przy węzłach albo most w środku). */
+export function onDeck(e: RoadEdge, s: number): boolean {
+  if (s <= e.deckA || s >= e.deckB) return true;
+  if (e.bridges) for (const [a, b] of e.bridges) if (s >= a && s <= b) return true;
+  return false;
+}
+
+/** Skrajnia pod mostem łącznicy: jezdnia łącznicy co najmniej tyle nad drogą pod spodem (m). */
+const BRIDGE_CLEARANCE = 8.2;
+
+/**
+ * Przecięcia osi (xs, zs) z drogami `others`: miejsce s na osi, wysokość
+ * drogi przecinanej, jej połowa szerokości i sinus kąta przecięcia.
+ */
+function crossingsOf(xs: Float64Array, zs: Float64Array, ss: Float64Array, others: readonly RoadEdge[]) {
+  const out: { s: number; y: number; half: number; sin: number }[] = [];
+  const n = xs.length;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (let k = 0; k < n; k++) {
+    minX = Math.min(minX, xs[k]!);
+    maxX = Math.max(maxX, xs[k]!);
+    minZ = Math.min(minZ, zs[k]!);
+    maxZ = Math.max(maxZ, zs[k]!);
+  }
+  for (const o of others) {
+    if (o.maxX < minX || o.minX > maxX || o.maxZ < minZ || o.minZ > maxZ) continue;
+    for (let b = 0; b + 1 < o.count; b++) {
+      const cx = o.xs[b]!;
+      const cz = o.zs[b]!;
+      const s1 = o.xs[b + 1]! - cx;
+      const s2 = o.zs[b + 1]! - cz;
+      if (Math.max(cx, cx + s1) < minX || Math.min(cx, cx + s1) > maxX || Math.max(cz, cz + s2) < minZ || Math.min(cz, cz + s2) > maxZ) continue;
+      for (let a = 0; a + 1 < n; a++) {
+        const ax = xs[a]!;
+        const az = zs[a]!;
+        const r1 = xs[a + 1]! - ax;
+        const r2 = zs[a + 1]! - az;
+        const den = r1 * s2 - r2 * s1;
+        if (den === 0) continue;
+        const t = ((cx - ax) * s2 - (cz - az) * s1) / den;
+        const u = ((cx - ax) * r2 - (cz - az) * r1) / den;
+        if (t < 0 || t >= 1 || u < 0 || u >= 1) continue;
+        const sin = Math.abs(den) / (Math.sqrt(r1 * r1 + r2 * r2) * Math.sqrt(s1 * s1 + s2 * s2) || 1);
+        out.push({ s: ss[a]! + (ss[a + 1]! - ss[a]!) * t, y: o.ys[b]! + (o.ys[b + 1]! - o.ys[b]!) * u, half: ROAD_SPECS[o.kind].halfWidth, sin });
+      }
+    }
+  }
+  return out;
+}
+
 /** Odstęp próbek wzdłuż drogi (m). */
 export const SAMPLE_SPACING = 5;
 /** Na tej długości od węzła profil drogi łagodnie dochodzi do wysokości skrzyżowania. */
@@ -106,6 +159,8 @@ export interface RoadEdge {
    */
   deckA: number;
   deckB: number;
+  /** Dodatkowe płyty mostów w środku drogi: przedziały [s0, s1] (łącznica nad drogą naziemną). */
+  bridges?: readonly (readonly [number, number])[];
   /** Dla zjazdów: węzeł, autostrada, do której prowadzą, i miejsce styku z nią. */
   ramp?: RampInfo;
   /** Jezdnię rysujemy od trimA do trimB metrów długości (place, wloty ulic). */
@@ -181,7 +236,10 @@ export class RoadNetwork {
 
   /** Zjazdy i wjazdy węzła (i, j). */
   rampsOf(i: number, j: number): RoadEdge[] {
-    return this.rampCache.getOrCreate(`${i},${j}`, () => [...this.buildRamps(i, j), ...this.buildConnectors(i, j)]);
+    return this.rampCache.getOrCreate(`${i},${j}`, () => {
+      const ramps = this.buildRamps(i, j);
+      return [...ramps, ...this.buildConnectors(i, j, ramps)];
+    });
   }
 
   /**
@@ -548,11 +606,13 @@ export class RoadNetwork {
    * pętla (jak w węźle typu koniczyna) w klinie po prawej stronie ramienia
    * wjazdowego, dość daleko od autostrad, żeby ich nie dotknąć.
    */
-  private buildConnectors(i: number, j: number): RoadEdge[] {
+  private buildConnectors(i: number, j: number, ramps: readonly RoadEdge[]): RoadEdge[] {
     const L = this.layout(i, j);
     const N = this.grid.node(i, j);
     const hwLinks = this.grid.links(i, j).filter((l) => l.kind === 'highway');
     if (hwLinks.length < 3) return [];
+    // Drogi naziemne węzła i zjazdy: łącznica przechodzi nad nimi mostem.
+    const under = [...L.ground.filter((l) => l.kind !== 'highway').map((l) => this.edge(i, j, l.i, l.j, l.kind, l.routes)), ...ramps];
     const arms = hwLinks.map((l) => {
         const e = this.edge(i, j, l.i, l.j, l.kind, l.routes);
         const fromA = e.a.i === i && e.a.j === j;
@@ -665,6 +725,17 @@ export class RoadNetwork {
           ys[k] = lin * (1 - w0 - w1) + yX * w0 + yY * w1;
         }
         limitGrade(ys, ss, ROAD_SPECS.ramp.maxGrade, y0, y1, 0, 0);
+        // Nad drogą naziemną łącznica wznosi się na most (stożek o nachyleniu łącznicy wokół przecięcia).
+        const bridges: [number, number][] = [];
+        const grade = ROAD_SPECS.ramp.maxGrade;
+        for (const c of crossingsOf(path.xs, path.zs, ss, under)) {
+          const need = c.y + BRIDGE_CLEARANCE;
+          for (let k = 0; k < n; k++) ys[k] = Math.max(ys[k]!, need - grade * Math.abs(ss[k]! - c.s));
+          const w = (c.half + 4) / Math.max(c.sin, 0.35) + 3;
+          bridges.push([c.s - w, c.s + w]);
+        }
+        // Gdy most nie mieści się między końcami (przecięcie tuż przy autostradzie), łącznicy nie ma.
+        if (ys[0]! > y0 + 0.05 || ys[n - 1]! > y1 + 0.05) continue;
         const profile = smooth(ys, PROFILE_ROUNDING);
         profile[0] = y0;
         profile[n - 1] = y1;
@@ -690,6 +761,7 @@ export class RoadNetwork {
           routes: T.arm.e.routes,
           deckA: 0,
           deckB: Infinity,
+          bridges: bridges.length > 0 ? bridges : undefined,
           ramp: {
             i,
             j,

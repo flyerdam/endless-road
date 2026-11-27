@@ -3,7 +3,7 @@ import { emitJunctionSurface, junctionShape } from './junctionGeometry';
 import { emitSidewalks } from './streetFurniture';
 import { MeshBuilder, type MeshData } from './meshBuilder';
 import { BARRIER_HALF, BARRIER_HEIGHT, ROAD_SURFACE_OFFSET } from './roadProfile';
-import { ROAD_SPECS, type RoadEdge, type RoadKind } from './roads';
+import { onDeck, ROAD_SPECS, type RoadEdge, type RoadKind } from './roads';
 import type { Rgb } from './terrainColors';
 import type { World } from './world';
 
@@ -159,14 +159,17 @@ export function buildRoadGeometry(world: World, cx: number, cz: number, lod: num
       const mz = (e.zs[k]! + e.zs[k2]!) / 2;
       if (mx >= x0 && mx < x1 && mz >= z0 && mz < z1 && e.ss[k2]! > trimA && e.ss[k]! < trimB) {
         const mid = (e.ss[k]! + e.ss[k2]!) / 2;
-        const deck = mid <= e.deckA || mid >= e.deckB;
-        emitSegment(mb, e, k, k2, strips, lod, yOff, depth, x0, z0, deck);
+        const deck = onDeck(e, mid);
+        // Odcinek przecięty przez koniec jezdni rysujemy tylko do niego (ulica nie wchodzi na drogę, z której odchodzi).
+        const span = e.ss[k2]! - e.ss[k]!;
+        const fa = span > 0 && trimA > e.ss[k]! ? (trimA - e.ss[k]!) / span : 0;
+        const fb = span > 0 && trimB < e.ss[k2]! ? (trimB - e.ss[k]!) / span : 1;
+        emitSegment(mb, e, k, k2, strips, lod, yOff, depth, x0, z0, deck, fa, fb);
         if (deck) emitDeck(mb, world, e, k, k2, strips, lod, yOff, x0, z0);
         // Przyczółek: ściana pod końcem płyty, od strony nasypu.
         if (deck) {
           const isDeck = (s0: number, s1: number) => {
-            const m = (s0 + s1) / 2;
-            return m <= e.deckA || m >= e.deckB;
+            return onDeck(e, (s0 + s1) / 2);
           };
           const kp = Math.max(0, k - step);
           const kn = Math.min(e.count - 1, k2 + step);
@@ -223,15 +226,23 @@ function emitSegment(
   x0: number,
   z0: number,
   deck = false,
+  fa = 0,
+  fb = 1,
 ) {
-  const [n1x, n1z] = normalAt(e, k);
-  const [n2x, n2z] = normalAt(e, k2);
-  const ax = e.xs[k]! - x0;
-  const az = e.zs[k]! - z0;
-  const bx = e.xs[k2]! - x0;
-  const bz = e.zs[k2]! - z0;
-  const ay = e.ys[k]! + yOff;
-  const by = e.ys[k2]! + yOff;
+  // Końce odcinka: ułamki fa, fb cięciwy k → k2 (przycięcie na końcu jezdni).
+  const [m1x, m1z] = normalAt(e, k);
+  const [m2x, m2z] = normalAt(e, k2);
+  const lerp = (p: number, q: number, f: number) => p + (q - p) * f;
+  const n1x = lerp(m1x, m2x, fa);
+  const n1z = lerp(m1z, m2z, fa);
+  const n2x = lerp(m1x, m2x, fb);
+  const n2z = lerp(m1z, m2z, fb);
+  const ax = lerp(e.xs[k]!, e.xs[k2]!, fa) - x0;
+  const az = lerp(e.zs[k]!, e.zs[k2]!, fa) - z0;
+  const bx = lerp(e.xs[k]!, e.xs[k2]!, fb) - x0;
+  const bz = lerp(e.zs[k]!, e.zs[k2]!, fb) - z0;
+  const ay = lerp(e.ys[k]!, e.ys[k2]!, fa) + yOff;
+  const by = lerp(e.ys[k]!, e.ys[k2]!, fb) + yOff;
   // Przerywane: 5 m linii, 10 m przerwy.
   const dashOn = Math.floor(e.ss[k]! / 5) % 3 === 0;
 

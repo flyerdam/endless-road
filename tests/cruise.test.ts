@@ -105,7 +105,9 @@ describe('drogowskazy', () => {
     for (const x of exits) {
       expect(x.arrow).toMatch(/[↑↖←↗→↓]/);
       expect(x.destination.length).toBeGreaterThan(2);
-      expect(x.distance).toBeGreaterThan(route.remaining);
+      // Zjazd odchodzi przed węzłem (gałąź), pozostałe wyloty zaczynają się za nim.
+      if (x.branch > 0) expect(x.distance).toBeGreaterThan(0);
+      else expect(x.distance).toBeGreaterThan(route.remaining);
     }
     // Wyloty są posortowane od lewej do prawej.
     for (let k = 1; k < exits.length; k++) expect(exits[k - 1]!.angle).toBeGreaterThanOrEqual(exits[k]!.angle);

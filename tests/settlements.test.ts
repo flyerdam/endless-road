@@ -213,6 +213,16 @@ describe('ulice miast (generator siatki)', () => {
     expect(shared).toBeGreaterThan(20);
   });
 
+  it('wlot ulicy przy drodze jest płaski na wysokości tej drogi (bez progu na krawędzi jezdni)', () => {
+    let checked = 0;
+    for (const st of metro.streets) {
+      if (st.trimA <= 0 || st.length < 80) continue;
+      checked++;
+      for (let k = 0; k < st.count && st.ss[k]! <= st.trimA + 5; k++) expect(Math.abs(st.ys[k]! - st.ys[0]!), st.id).toBeLessThan(0.05);
+    }
+    expect(checked).toBeGreaterThan(5);
+  });
+
   it('każda ulica jest połączona z siecią dróg', () => {
     const node = grid.node(mi, mj);
     const owners = new Map<string, number[]>();

@@ -13,11 +13,11 @@ import type { World } from './world';
  */
 export interface ObjectGeometry {
   mesh: MeshData;
-  /** Obrysy budynków do kolizji: x, z (względem narożnika chunku), ux, uz, vx, vz, w, d. */
+  /** Obrysy do kolizji: x, z (względem narożnika chunku), ux, uz, vx, vz, w, d, dół i góra (y). */
   footprints: Float32Array;
 }
 
-export const FOOTPRINT_STRIDE = 8;
+export const FOOTPRINT_STRIDE = 10;
 
 export function buildObjectGeometry(world: World, cx: number, cz: number, lod: number): ObjectGeometry {
   const x0 = cx * CHUNK_SIZE;
@@ -34,7 +34,7 @@ export function buildObjectGeometry(world: World, cx: number, cz: number, lod: n
     for (const b of world.buildingsOf(s)) {
       if (b.x < x0 || b.x >= x1 || b.z < z0 || b.z >= z1) continue;
       emitBuilding(mb, b, x0, z0, lod === 0);
-      footprints.push(b.x - x0, b.z - z0, b.ux, b.uz, b.vx, b.vz, b.w, b.d);
+      footprints.push(b.x - x0, b.z - z0, b.ux, b.uz, b.vx, b.vz, b.w, b.d, b.base, b.floor + b.walls + b.roof);
     }
     emitSquare(mb, world, s, x0, z0, CHUNK_SIZE, lod);
     if (lod < 2) {
@@ -58,11 +58,12 @@ export function buildObjectGeometry(world: World, cx: number, cz: number, lod: n
         const shape = junctionShape(world.roads, n.i, n.j);
         if (shape) emitJunctionFurniture(mb, shape, x0, z0);
         // Wyspa ronda: dwa kwadraty (osiowy i obrócony o 45°) przybliżają koło do kolizji.
+        // Wysokość krawężnika ogranicza kolizję do poziomu ronda (wiadukt nad nim jej nie czuje).
         const rb = shape?.roundabout;
         if (rb) {
           const side = rb.island * 1.7;
-          footprints.push(n.x - x0, n.z - z0, 1, 0, 0, 1, side, side);
-          footprints.push(n.x - x0, n.z - z0, Math.SQRT1_2, Math.SQRT1_2, -Math.SQRT1_2, Math.SQRT1_2, side, side);
+          footprints.push(n.x - x0, n.z - z0, 1, 0, 0, 1, side, side, shape.y - 1, shape.y + 0.4);
+          footprints.push(n.x - x0, n.z - z0, Math.SQRT1_2, Math.SQRT1_2, -Math.SQRT1_2, Math.SQRT1_2, side, side, shape.y - 1, shape.y + 0.4);
         }
       }
     }

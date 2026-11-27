@@ -442,6 +442,14 @@ Kolejność: 2.1 i 2.2 (widać od razu na mapie), 2.3, 2.4, 2.5, 2.6, potem 2.7.
 - Wyprzedzające liczenie sięga 2,5 km i przy długiej kolejce ma większy budżet. Przejazd 40 km poza startem: dwie klatki powyżej 30 ms.
 - Wciąż brakuje realizmu w miastach: parkingów, stacji paliw, linii energetycznych, ogrodzeń, zieleni miejskiej (parki, szpalery), zróżnicowanych dachów i wysokości, ruchu ulicznego i pieszych. Brakuje też pasów do skrętu i łącznic w lewo przy autostradach kończących się w węźle (dziś przez plac). Wydajność: wjazd w nowy obszar 40 km daje kilka klatek 30–50 ms (liczenie tras); kandydat do przeniesienia do workera.
 
+**Stan (27.11.2026): druga runda poprawek z seeda „polska” (generator v7).**
+- Niewidzialna ściana na wiadukcie w Chełmniku: pod autostradą jest rondo, a kolizja wyspy ronda (jak budynków) była płaska, więc auto na moście uderzało w wyspę pod spodem. Przeszkody mają teraz zakres wysokości i nie działają na innym poziomie (test odtwarza stary błąd).
+- Zszywanie dróg: ostatni odcinek ulicy rysował się w całości aż do osi drogi, z której odchodzi, a ulica pod spadkiem wystawała ponad jezdnię jak próg. Jezdnie są teraz przycinane dokładnie na końcu, wlot ulicy jest płaski przez 6 m za krawędzią drogi (i 4 m wokół skrzyżowań ulic), a chodniki kończą się na krawędzi każdej jezdni, która je przecina (sprawdzane co ok. 1 m).
+- Łącznice autostrada–autostrada w metropoliach przecinały drogi krajowe bez mostu (w poziomie albo nasypem nad zakopaną drogą). Teraz wznoszą się nad nimi na most z prześwitem co najmniej 6,5 m (test); drogi mają ogólne płyty mostów w środku odcinka (`bridges`).
+- Zjazdy z autostrady są w każdej miejscowości, nad której drogami autostrada przechodzi (na „polska” 97 węzłów zamiast 53). W węzłach kilku autostrad zjazd do miasta dostaje każda ćwiartka, przez którą nie biegnie łącznica; w pełnej koniczynie (4 ramiona) do miasta prowadzą zjazdy w sąsiednich miejscowościach.
+- Znaki: za każdym węzłem tablica potwierdzająca kierunek (numer drogi, najbliższa miejscowość i następna na trasie z odległością), na autostradzie zielone tablice 1000 i 500 m przed zjazdem i łącznicą. Prawy przycisk myszy nie zaznacza już tekstu ani nie otwiera menu.
+- Zostało: zjazdy do centrum w pełnych koniczynach (obwodnice albo zjazdy zbiorcze), kanciaste przejście ulicy z płaskiego wlotu w spadek.
+
 **Gotowe gdy:** co kilkadziesiąt km jest duże miasto z ulicami, osiedlami i strefą przemysłową. Drogi krajowe kluczą w górach. Na autostradzie nie ma żadnego skrzyżowania w poziomie. Każde skrzyżowanie drogi krajowej ma pełną geometrię.
 
 ### Etap 3 — Planowanie trasy

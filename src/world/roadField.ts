@@ -1,7 +1,7 @@
 import { smoothstep } from '../core/math';
 import { CHUNK_SIZE, LOD_RESOLUTION } from './constants';
 import { junctionShape } from './junctionGeometry';
-import { ROAD_SPECS, type RoadEdge, type RoadKind, type RoadNetwork } from './roads';
+import { onDeck, ROAD_SPECS, type RoadEdge, type RoadKind, type RoadNetwork } from './roads';
 
 /** Bok kubełka indeksu przestrzennego (m). */
 const BUCKET = 32;
@@ -99,7 +99,7 @@ export class RoadField {
       for (let k = 0; k < e.count - 1; k++) {
         const barrier = e.kind === 'highway' && e.ss[k + 1]! > trimA && e.ss[k]! < trimB;
         const mid = (e.ss[k]! + e.ss[k + 1]!) / 2;
-        const deck = mid <= e.deckA || mid >= e.deckB;
+        const deck = onDeck(e, mid);
         this.add(e.xs[k]!, e.zs[k]!, e.xs[k + 1]!, e.zs[k + 1]!, e.ys[k]!, e.ys[k + 1]!, inner, outer, spec.halfWidth, KIND_CODE[e.kind], barrier, id, deck);
       }
     }

@@ -11,7 +11,7 @@ export interface GroundSample {
   surface: SurfaceKind;
 }
 
-/** Prostokątny obrys budynku: środek, osie (jednostkowe) i wymiary wzdłuż nich. */
+/** Prostokątny obrys przeszkody: środek, osie (jednostkowe), wymiary wzdłuż nich i zakres wysokości. */
 export interface Footprint {
   x: number;
   z: number;
@@ -21,6 +21,9 @@ export interface Footprint {
   vz: number;
   w: number;
   d: number;
+  /** Dół i góra przeszkody (y): pojazd nad nią (na wiadukcie) albo głęboko pod nią jej nie dotyka. */
+  base: number;
+  top: number;
 }
 
 /** To, co pojazd wie o świecie: powierzchnia pod kołem i najbliższa droga. */
@@ -42,7 +45,7 @@ export const WADE_DEPTH = 0.8;
  */
 export function worldGround(
   world: World,
-  buildings: (x: number, z: number, r: number) => Footprint[] = (x, z, r) => world.buildingsNear(x, z, r),
+  buildings: (x: number, z: number, r: number) => Footprint[] = (x, z, r) => world.buildingsNear(x, z, r).map((b) => ({ ...b, top: b.floor + b.walls + b.roof })),
 ): Ground {
   return {
     sample(x, z, y) {
