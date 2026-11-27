@@ -1,0 +1,26 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`Rng > ciąg jest zamrożony 1`] = `
+[
+  1836715410,
+  4293266890,
+  3456613160,
+  1922281459,
+  3662312857,
+  3231046263,
+]
+`;
+
+exports[`hash > wartości są zamrożone (zmiana = nowa GENERATOR_VERSION) 1`] = `
+[
+  593689054,
+  2920678231,
+  94820776,
+  2302825635,
+  3105970226,
+]
+`;
+
+exports[`szum > fBm i ridged są zamrożone 1`] = `1893765447`;
+
+exports[`teren > wysokości są zamrożone 1`] = `2250782214`;

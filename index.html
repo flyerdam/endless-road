@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="pl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Relaksująca, niekończąca się jazda po świecie generowanym z seeda." />
+    <meta name="theme-color" content="#14202a" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <title>Endless Road</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="scene"></canvas>
+
+    <div id="topbar">
+      <span id="topbar-text"></span>
+      <button type="button" id="menu-open" title="Menu (Esc)">☰</button>
+    </div>
+
+    <div id="debug" hidden>
+      <div id="info"></div>
+      <div class="hint" id="hint"></div>
+    </div>
+
+    <div id="place-toast" aria-live="polite"></div>
+    <div id="speedo">
+      <div><span id="speed-value">0</span><span class="unit">km/h</span></div>
+      <div id="speed-info"></div>
+    </div>
+
+    <div id="menu" class="overlay">
+      <div class="card">
+        <h1>Endless Road</h1>
+        <p class="tagline">Spokojna, niekończąca się jazda przez świat wygenerowany z seeda.</p>
+        <button type="button" id="menu-continue" class="primary">Jedź dalej</button>
+
+        <form id="seed-form" class="section">
+          <label for="seed-input">Nowa podróż: seed świata</label>
+          <div class="row">
+            <input id="seed-input" autocomplete="off" spellcheck="false" />
+            <button type="button" id="seed-random">Losuj</button>
+            <button type="submit">Jedź</button>
+          </div>
+        </form>
+
+        <div class="section">
+          <div class="label">Pojazd</div>
+          <div class="row choice" id="menu-vehicle">
+            <button type="button" data-value="0">Auto</button>
+            <button type="button" data-value="1">Motocykl</button>
+            <button type="button" data-value="2">Tir</button>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="label">Jakość grafiki</div>
+          <div class="row choice" id="menu-quality">
+            <button type="button" data-value="low">Niska</button>
+            <button type="button" data-value="medium">Średnia</button>
+            <button type="button" data-value="high">Wysoka</button>
+          </div>
+        </div>
+
+        <div class="section row">
+          <button type="button" id="menu-share">Kopiuj link do tego miejsca</button>
+          <button type="button" id="menu-journal">Dziennik odkryć (J)</button>
+          <label class="check"><input type="checkbox" id="menu-sound" /> Dźwięk</label>
+        </div>
+
+        <details class="section">
+          <summary>Sterowanie</summary>
+          <ul class="keys">
+            <li><b>W/S, ↑/↓</b> gaz i hamulec (po zatrzymaniu S cofa) · <b>A/D, ←/→</b> skręt · <b>spacja</b> ręczny</li>
+            <li><b>C</b> cruise: auto jedzie samo; <b>←/→</b> wybór kierunku na skrzyżowaniu, <b>↑/↓</b> prędkość</li>
+            <li><b>1/2/3</b> auto, motocykl, tir · <b>V</b> kamera · <b>K</b> asystent pasa · <b>R</b> powrót na drogę</li>
+            <li><b>M</b> mapa (mała, pełna) · <b>J</b> dziennik · <b>N</b> skok na skrzyżowanie</li>
+            <li><b>L</b> światła · <b>T</b> zatrzymanie pory dnia · <b>H</b> +1 godzina · <b>U</b> dźwięk</li>
+            <li><b>Esc</b> menu · <b>F3</b> statystyki · <b>G</b> lot swobodny (podgląd)</li>
+          </ul>
+        </details>
+        <p class="status" id="menu-status"></p>
+      </div>
+    </div>
+
+    <div id="journal" class="overlay" hidden>
+      <div class="card">
+        <h2>Dziennik odkryć</h2>
+        <p class="tagline" id="journal-summary"></p>
+        <ol id="journal-list"></ol>
+        <button type="button" id="journal-close" class="primary">Zamknij</button>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

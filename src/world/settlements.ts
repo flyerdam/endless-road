@@ -1,0 +1,538 @@
+import { BoundedCache } from '../core/cache';
+import { hashN, subSeed, toUnitFloat } from '../core/hash';
+import { Rng } from '../core/prng';
+import { factoryName, placeName } from './names';
+import { MIN_ROAD_Y, type RegionNode } from './regions';
+import { clampGrade, ROAD_SPECS, sampleHermite, smooth, type RoadEdge, type RoadNetwork } from './roads';
+import { WATER_LEVEL, type Terrain } from './terrain';
+
+/**
+ * Osady i zakłady: miasteczka w węzłach regionów, wsie przy drogach
+ * krajowych, zakłady z dojazdem i pojedyncze gospodarstwa. Wszystko wynika
+ * z hashy położenia, więc każdy wątek (i każda przeglądarka) liczy to samo.
+ * Tu powstaje tylko „plan”: ulice i odcinki dróg, przy których stoją
+ * budynki. Same budynki rozstawia buildings.ts.
+ */
+
+export type SettlementKind = 'town' | 'village' | 'factory' | 'farm';
+
+/** Odcinek drogi [s0, s1], wzdłuż którego po obu stronach stoją budynki. */
+export interface Frontage {
+  edge: RoadEdge;
+  s0: number;
+  s1: number;
+}
+
+export interface Settlement {
+  id: string;
+  kind: SettlementKind;
+  name: string;
+  seed: number;
+  x: number;
+  z: number;
+  y: number;
+  radius: number;
+  frontages: Frontage[];
+  streets: RoadEdge[];
+  /** Zakład: środek działki i kierunek „w głąb” działki. Gospodarstwo: miejsce zabudowań. */
+  lot: { x: number; z: number; ux: number; uz: number } | null;
+  /** Obszar, w którym mogą stać budynki tej osady. */
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+/** Punkt na osi drogi w odległości s od początku, z kierunkiem i wysokością jezdni. */
+export interface RoadPoint {
+  x: number;
+  z: number;
+  y: number;
+  tx: number;
+  tz: number;
+}
+
+export function pointAt(e: RoadEdge, s: number): RoadPoint {
+  let lo = 0;
+  let hi = e.count - 1;
+  if (s <= 0) hi = 1;
+  else if (s >= e.length) lo = e.count - 2;
+  else {
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (e.ss[mid]! <= s) lo = mid;
+      else hi = mid;
+    }
+  }
+  const span = e.ss[hi]! - e.ss[lo]!;
+  const t = span > 0 ? Math.max(0, Math.min(1, (s - e.ss[lo]!) / span)) : 0;
+  const dx = e.xs[hi]! - e.xs[lo]!;
+  const dz = e.zs[hi]! - e.zs[lo]!;
+  const len = Math.sqrt(dx * dx + dz * dz) || 1;
+  return {
+    x: e.xs[lo]! + dx * t,
+    z: e.zs[lo]! + dz * t,
+    y: e.ys[lo]! + (e.ys[hi]! - e.ys[lo]!) * t,
+    tx: dx / len,
+    tz: dz / len,
+  };
+}
+
+/** Odstęp ulicy od innych dróg (poza drogą, z której wychodzi), m poza ich krawędzią. */
+const STREET_CLEARANCE = 14;
+const MIN_STREET = 50;
+
+export class SettlementLayer {
+  private readonly seed: number;
+  private readonly towns = new BoundedCache<string, Settlement>(128);
+  private readonly edgeSettlements = new BoundedCache<string, Settlement[]>(512);
+  private readonly windows = new BoundedCache<string, Settlement[]>(32);
+  private readonly streetWindows = new BoundedCache<string, RoadEdge[]>(32);
+
+  constructor(
+    private readonly terrain: Terrain,
+    private readonly roads: RoadNetwork,
+  ) {
+    this.seed = subSeed(terrain.seed, 'settlements');
+  }
+
+  /** Promień miasteczka w węźle (i, j): tani, bez budowania ulic. */
+  townRadius(i: number, j: number): number {
+    const u = toUnitFloat(hashN(this.seed, i, j, 1));
+    const onHighway = this.roads.grid.links(i, j).some((l) => l.kind === 'highway');
+    return (200 + 300 * u) * (onHighway ? 1.2 : 1);
+  }
+
+  /** Sama nazwa miasteczka w węźle (i, j): tania, bez budowania ulic (mapa). */
+  townName(i: number, j: number): string {
+    return placeName(hashN(this.seed, i, j, 3));
+  }
+
+  /** Miasteczko w węźle regionu (i, j). */
+  town(i: number, j: number): Settlement {
+    return this.towns.getOrCreate(`${i},${j}`, () => this.buildTown(i, j));
+  }
+
+  /** Wsie, zakłady i gospodarstwa przy drodze sieci. */
+  onEdge(e: RoadEdge): Settlement[] {
+    return this.edgeSettlements.getOrCreate(e.id, () => this.buildEdgeSettlements(e));
+  }
+
+  /** Wszystkie osady, które mogą sięgać regionu (I, J). */
+  around(I: number, J: number): Settlement[] {
+    return this.windows.getOrCreate(`${I},${J}`, () => {
+      const out: Settlement[] = [];
+      for (let j = J - 1; j <= J + 1; j++) for (let i = I - 1; i <= I + 1; i++) out.push(this.town(i, j));
+      for (const e of this.roads.edgesAround(I, J, 1)) out.push(...this.onEdge(e));
+      return out;
+    });
+  }
+
+  /** Ulice wszystkich osad, które mogą sięgać regionu (I, J). */
+  streetsAround(I: number, J: number): RoadEdge[] {
+    return this.streetWindows.getOrCreate(`${I},${J}`, () => this.around(I, J).flatMap((s) => s.streets));
+  }
+
+  private buildTown(i: number, j: number): Settlement {
+    const node = this.roads.grid.node(i, j);
+    const radius = this.townRadius(i, j);
+    const seed = hashN(this.seed, i, j, 2);
+    const rng = new Rng(seed);
+    const id = `t${i},${j}`;
+    const edges = this.roads.edgesOfNode(i, j);
+    const jr = this.roads.junctionRadius(i, j);
+    const avoid = this.roads.edgesAround(i, j, 1);
+
+    const frontages: Frontage[] = [];
+    for (const e of edges) {
+      const fromA = e.a.i === i && e.a.j === j;
+      const reach = Math.min(radius, e.length * 0.45);
+      if (fromA) frontages.push({ edge: e, s0: e.trimA + 14, s1: reach });
+      else frontages.push({ edge: e, s0: e.length - reach, s1: e.trimB - 14 });
+    }
+
+    const streets: RoadEdge[] = [];
+    const count = 2 + rng.int(0, 3) + (radius > 380 ? 2 : 0);
+    for (let t = 0; t < count; t++) {
+      const e = rng.pick(edges);
+      const fromA = e.a.i === i && e.a.j === j;
+      const far = Math.max(jr + 45, Math.min(radius * 0.8, e.length * 0.4));
+      const d = rng.range(jr + 40, far);
+      const street = this.buildStreet(
+        `${id}/s${t}`,
+        e,
+        fromA ? d : e.length - d,
+        rng.chance(0.5) ? 1 : -1,
+        radius * rng.range(0.45, 0.9),
+        rng.range(-0.25, 0.25),
+        [...avoid, ...streets],
+        rng.nextUint32(),
+      );
+      if (street) streets.push(street);
+    }
+    for (const st of streets) frontages.push({ edge: st, s0: st.trimA + 6, s1: st.length - 4 });
+
+    return this.finish({
+      id,
+      kind: 'town',
+      name: placeName(hashN(this.seed, i, j, 3)),
+      seed,
+      x: node.x,
+      z: node.z,
+      y: node.y,
+      radius,
+      frontages,
+      streets,
+      lot: null,
+    });
+  }
+
+  private buildEdgeSettlements(e: RoadEdge): Settlement[] {
+    if (e.kind === 'local') return [];
+    const seed = hashN(this.seed, e.a.i, e.a.j, e.b.i, e.b.j);
+    const rng = new Rng(seed);
+    const out: Settlement[] = [];
+    const avoid = this.roads.edgesAround(Math.floor((e.a.i + e.b.i) / 2), Math.floor((e.a.j + e.b.j) / 2), 1);
+    const sMin = this.townRadius(e.a.i, e.a.j) + 150;
+    const sMax = e.length - this.townRadius(e.b.i, e.b.j) - 150;
+    /** Zajęte odcinki drogi: [s, promień]. */
+    const taken: [number, number][] = [];
+    const free = (s: number, r: number) => s - r > sMin && s + r < sMax && taken.every(([t, tr]) => Math.abs(s - t) > r + tr + 150);
+    const hw = ROAD_SPECS[e.kind].halfWidth;
+
+    // Wsie: tylko przy drogach krajowych.
+    if (e.kind === 'national') {
+      const roll = rng.float();
+      const count = roll < 0.35 ? 0 : roll < 0.85 ? 1 : 2;
+      for (let v = 0; v < count; v++) {
+        const r = rng.range(110, 230);
+        const s = rng.range(sMin + r, Math.max(sMin + r, sMax - r));
+        const vSeed = rng.nextUint32();
+        if (!free(s, r)) continue;
+        taken.push([s, r]);
+        const p = pointAt(e, s);
+        const id = `v${e.id}/${v}`;
+        const vr = new Rng(vSeed);
+        const streets: RoadEdge[] = [];
+        const nStreets = vr.int(0, 2);
+        for (let t = 0; t < nStreets; t++) {
+          const st = this.buildStreet(
+            `${id}/s${t}`,
+            e,
+            s + vr.range(-0.6, 0.6) * r,
+            vr.chance(0.5) ? 1 : -1,
+            vr.range(90, 220),
+            vr.range(-0.2, 0.2),
+            [...avoid, ...streets],
+            vr.nextUint32(),
+          );
+          if (st) streets.push(st);
+        }
+        out.push(
+          this.finish({
+            id,
+            kind: 'village',
+            name: placeName(vSeed),
+            seed: vSeed,
+            x: p.x,
+            z: p.z,
+            y: p.y,
+            radius: r,
+            frontages: [{ edge: e, s0: s - r, s1: s + r }, ...streets.map((st) => ({ edge: st, s0: st.trimA + 6, s1: st.length - 4 }))],
+            streets,
+            lot: null,
+          }),
+        );
+      }
+    }
+
+    // Zakład z drogą dojazdową i działką.
+    if (rng.chance(e.kind === 'national' ? 0.35 : 0.2)) {
+      const s = rng.range(sMin, Math.max(sMin, sMax));
+      const side = rng.chance(0.5) ? 1 : -1;
+      const fSeed = rng.nextUint32();
+      const lotDepth = 45;
+      if (free(s, 80)) {
+        const drive = this.buildStreet(`f${e.id}`, e, s, side, rng.range(60, 100), 0, avoid, fSeed, lotDepth * 2 + 10);
+        if (drive) {
+          taken.push([s, 80]);
+          const end = pointAt(drive, drive.length);
+          const lx = end.x + end.tx * lotDepth;
+          const lz = end.z + end.tz * lotDepth;
+          out.push(
+            this.finish({
+              id: `f${e.id}`,
+              kind: 'factory',
+              name: factoryName(fSeed),
+              seed: fSeed,
+              x: lx,
+              z: lz,
+              y: end.y,
+              radius: 70,
+              frontages: [],
+              streets: [drive],
+              lot: { x: lx, z: lz, ux: end.tx, uz: end.tz },
+            }),
+          );
+        }
+      }
+    }
+
+    // Gospodarstwa: zabudowania kawałek od drogi krajowej.
+    if (e.kind === 'national') {
+      const count = rng.int(0, 3);
+      for (let f = 0; f < count; f++) {
+        const s = rng.range(sMin, Math.max(sMin, sMax));
+        const side = rng.chance(0.5) ? 1 : -1;
+        const fSeed = rng.nextUint32();
+        if (!free(s, 50)) continue;
+        const p = pointAt(e, s);
+        // Prawa normalna osi to (−tz, tx).
+        const ux = -p.tz * side;
+        const uz = p.tx * side;
+        const off = hw + 30;
+        const x = p.x + ux * off;
+        const z = p.z + uz * off;
+        if (this.terrain.heightAt(x, z) < WATER_LEVEL + 1.5) continue;
+        taken.push([s, 50]);
+        out.push(
+          this.finish({
+            id: `g${e.id}/${f}`,
+            kind: 'farm',
+            name: '',
+            seed: fSeed,
+            x,
+            z,
+            y: p.y,
+            radius: 40,
+            frontages: [],
+            streets: [],
+            lot: { x, z, ux, uz },
+          }),
+        );
+      }
+    }
+    return out;
+  }
+
+  /** Uzupełnia obszar osady na podstawie ulic i odcinków dróg. */
+  private finish(s: Omit<Settlement, 'minX' | 'maxX' | 'minZ' | 'maxZ'>): Settlement {
+    const m = 70;
+    let minX = s.x - s.radius - m;
+    let maxX = s.x + s.radius + m;
+    let minZ = s.z - s.radius - m;
+    let maxZ = s.z + s.radius + m;
+    for (const f of s.frontages) {
+      for (const sv of [f.s0, (f.s0 + f.s1) / 2, f.s1]) {
+        const p = pointAt(f.edge, sv);
+        minX = Math.min(minX, p.x - m);
+        maxX = Math.max(maxX, p.x + m);
+        minZ = Math.min(minZ, p.z - m);
+        maxZ = Math.max(maxZ, p.z + m);
+      }
+    }
+    for (const st of s.streets) {
+      minX = Math.min(minX, st.minX - m);
+      maxX = Math.max(maxX, st.maxX + m);
+      minZ = Math.min(minZ, st.minZ - m);
+      maxZ = Math.max(maxZ, st.maxZ + m);
+    }
+    return { ...s, minX, maxX, minZ, maxZ };
+  }
+
+  /**
+   * Ulica lokalna odchodząca od drogi `host` w punkcie s, w stronę side
+   * (+1 w prawo od kierunku a → b). Kończy się wcześniej, jeśli zbliża się
+   * do innej drogi albo wody; zbyt krótka nie powstaje (null).
+   * endClearance: ile metrów za końcem ulicy też musi być wolne (działka zakładu).
+   */
+  private buildStreet(
+    id: string,
+    host: RoadEdge,
+    s: number,
+    side: number,
+    length: number,
+    skew: number,
+    avoid: RoadEdge[],
+    seed: number,
+    endClearance = 0,
+  ): RoadEdge | null {
+    if (s < host.trimA + 20 || s > host.trimB - 20) return null;
+    const rng = new Rng(seed);
+    const p = pointAt(host, s);
+    // Prawa normalna osi to (−tz, tx); skew przechyla ulicę wzdłuż drogi.
+    let dx = -p.tz * side + p.tx * skew;
+    let dz = p.tx * side + p.tz * skew;
+    const dl = Math.sqrt(dx * dx + dz * dz);
+    dx /= dl;
+    dz /= dl;
+    const px = -dz;
+    const pz = dx;
+    const w1 = rng.range(-1, 1) * length * 0.1;
+    const w2 = rng.range(-1, 1) * length * 0.14;
+    const path = sampleHermite(
+      [
+        [p.x, p.z],
+        [p.x + dx * length * 0.5 + px * w1, p.z + dz * length * 0.5 + pz * w1],
+        [p.x + dx * length + px * w2, p.z + dz * length + pz * w2],
+      ],
+      [dx, dz],
+      null,
+    );
+    const hostHalf = ROAD_SPECS[host.kind].halfWidth;
+    const half = ROAD_SPECS.local.halfWidth;
+
+    // Długość wzdłuż ulicy i miejsce, w którym trzeba ją uciąć.
+    const all = path.xs.length;
+    const ssAll = new Float64Array(all);
+    let n = all;
+    for (let k = 0; k < all; k++) {
+      if (k > 0) {
+        const ddx = path.xs[k]! - path.xs[k - 1]!;
+        const ddz = path.zs[k]! - path.zs[k - 1]!;
+        ssAll[k] = ssAll[k - 1]! + Math.sqrt(ddx * ddx + ddz * ddz);
+      }
+      // Pierwsze metry ulicy siłą rzeczy leżą przy drodze, z której wychodzi.
+      if (ssAll[k]! < hostHalf + half + STREET_CLEARANCE + 6) continue;
+      const x = path.xs[k]!;
+      const z = path.zs[k]!;
+      const extra = k === all - 1 ? endClearance : 0;
+      const ex = x + dx * extra;
+      const ez = z + dz * extra;
+      if (
+        this.terrain.heightAt(x, z) < WATER_LEVEL + 1.2 ||
+        this.terrain.heightAt(ex, ez) < WATER_LEVEL + 1.2 ||
+        tooClose(avoid, x, z, half) ||
+        (extra > 0 && tooClose(avoid, ex, ez, extra * 0.6))
+      ) {
+        n = Math.max(0, k - 2);
+        break;
+      }
+    }
+    if (n < 2 || ssAll[n - 1]! < MIN_STREET || (endClearance > 0 && n < all)) return null;
+
+    const xs = path.xs.slice(0, n);
+    const zs = path.zs.slice(0, n);
+    const ss = ssAll.slice(0, n);
+    const len = ss[n - 1]!;
+
+    // Profil: naturalny teren wygładzony, płaski wlot na wysokości drogi, limit nachylenia.
+    const raw = new Float64Array(n);
+    for (let k = 0; k < n; k++) raw[k] = this.terrain.heightAt(xs[k]!, zs[k]!);
+    let ys = smooth(raw, 6);
+    const flat = hostHalf + 8;
+    const grade = ROAD_SPECS.local.maxGrade;
+    const pinStart = () => {
+      for (let k = 0; k < n && ss[k]! <= flat; k++) ys[k] = p.y;
+    };
+    const forward = () => {
+      for (let k = 1; k < n; k++) {
+        const d = (ss[k]! - ss[k - 1]!) * grade;
+        ys[k] = Math.max(ys[k - 1]! - d, Math.min(ys[k - 1]! + d, ys[k]!));
+      }
+    };
+    pinStart();
+    forward();
+    ys = smooth(ys, 3);
+    pinStart();
+    clampGrade(ys, ss, grade);
+    pinStart();
+    forward();
+    for (let k = 0; k < n; k++) if (ys[k]! < MIN_ROAD_Y) ys[k] = MIN_ROAD_Y;
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let k = 0; k < n; k++) {
+      minX = Math.min(minX, xs[k]!);
+      maxX = Math.max(maxX, xs[k]!);
+      minZ = Math.min(minZ, zs[k]!);
+      maxZ = Math.max(maxZ, zs[k]!);
+    }
+    const a: RegionNode = { i: NaN, j: NaN, x: xs[0]!, z: zs[0]!, y: ys[0]! };
+    const b: RegionNode = { i: NaN, j: NaN, x: xs[n - 1]!, z: zs[n - 1]!, y: ys[n - 1]! };
+    return { id, kind: 'local', a, b, trimA: hostHalf, trimB: len, xs, zs, ys, ss, count: n, length: len, minX, maxX, minZ, maxZ };
+  }
+}
+
+/** Czy punkt (x, z) leży bliżej niż STREET_CLEARANCE od krawędzi którejś z dróg. */
+function tooClose(edges: readonly RoadEdge[], x: number, z: number, half: number): boolean {
+  for (const e of edges) {
+    const limit = ROAD_SPECS[e.kind].halfWidth + half + STREET_CLEARANCE;
+    if (x < e.minX - limit || x > e.maxX + limit || z < e.minZ - limit || z > e.maxZ + limit) continue;
+    const l2 = limit * limit;
+    for (let k = 0; k < e.count; k++) {
+      const dx = e.xs[k]! - x;
+      const dz = e.zs[k]! - z;
+      if (dx * dx + dz * dz < l2) return true;
+    }
+  }
+  return false;
+}
+
+const KIND_LABEL: Record<SettlementKind, string> = { town: 'miasteczko', village: 'wieś', factory: 'zakład', farm: 'gospodarstwo' };
+
+/** Opis rodzaju osady do HUD („miasto”, „miasteczko”, „wieś”…). */
+export function settlementLabel(s: Settlement): string {
+  return s.kind === 'town' && s.radius > 420 ? 'miasto' : KIND_LABEL[s.kind];
+}
+
+/** Nazwana miejscowość (miasteczko, wieś albo zakład), w której leży punkt, lub null. */
+export function placeAt(layer: SettlementLayer, x: number, z: number, regionSize: number): Settlement | null {
+  let best: Settlement | null = null;
+  let bestD = Infinity;
+  for (const s of layer.around(Math.floor(x / regionSize), Math.floor(z / regionSize))) {
+    if (s.kind === 'farm') continue;
+    const dx = x - s.x;
+    const dz = z - s.z;
+    const d = Math.sqrt(dx * dx + dz * dz) / s.radius;
+    if (d < 1 && d < bestD) {
+      bestD = d;
+      best = s;
+    }
+  }
+  return best;
+}
+
+/** Tablica z nazwą miejscowości przy wjeździe: stoi po prawej stronie ruchu. */
+export interface PlaceSign {
+  key: string;
+  name: string;
+  x: number;
+  z: number;
+  /** Wysokość jezdni przy tablicy. */
+  y: number;
+  /** Kierunek ruchu, dla którego tablica oznacza wjazd (jednostkowy). */
+  fx: number;
+  fz: number;
+}
+
+/** Tablice wjazdowe miasteczka albo wsi (puste dla zakładów i gospodarstw). */
+export function placeSigns(s: Settlement): PlaceSign[] {
+  const out: PlaceSign[] = [];
+  const add = (e: RoadEdge, sv: number, dir: 1 | -1, idx: number) => {
+    const p = pointAt(e, sv);
+    const off = ROAD_SPECS[e.kind].halfWidth + 2.5;
+    const fx = p.tx * dir;
+    const fz = p.tz * dir;
+    // Prawa strona kierunku ruchu (fx, fz) to (−fz, fx).
+    out.push({ key: `${s.id}#${idx}`, name: s.name, x: p.x - fz * off, z: p.z + fx * off, y: p.y, fx, fz });
+  };
+  if (s.kind === 'town') {
+    const first = s.frontages.filter((f) => f.edge.kind !== 'local');
+    first.forEach((f, idx) => {
+      const e = f.edge;
+      const fromA = Math.abs(e.a.x - s.x) < 1e-6 && Math.abs(e.a.z - s.z) < 1e-6;
+      if (fromA) add(e, Math.min(f.s1 + 10, e.length / 2), -1, idx);
+      else add(e, Math.max(f.s0 - 10, e.length / 2), 1, idx);
+    });
+  } else if (s.kind === 'village') {
+    const f = s.frontages[0];
+    if (f) {
+      add(f.edge, f.s0, 1, 0);
+      add(f.edge, f.s1, -1, 1);
+    }
+  }
+  return out;
+}

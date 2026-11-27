@@ -1,0 +1,57 @@
+# Endless Road
+
+Relaksująca gra przeglądarkowa: niekończąca się jazda autem, motocyklem albo tirem po świecie generowanym proceduralnie i deterministycznie z seeda. Ten sam seed daje zawsze ten sam świat, w każdej przeglądarce: te same autostrady, drogi krajowe i ulice, miasteczka, wsie, zakłady, lasy i nazwy.
+
+Grafika low-poly (Three.js), generacja w Web Workerach, bez backendu: stan gry jest w `localStorage`, a link z seedem i pozycją otwiera to samo miejsce gdzie indziej.
+
+## Uruchomienie
+
+```powershell
+npm install
+```
+
+```powershell
+npm run dev
+```
+
+Gra działa pod adresem `http://localhost:5173`.
+
+| Polecenie | Co robi |
+|---|---|
+| `npm run dev` | serwer deweloperski z przeładowaniem |
+| `npm test` | testy (determinizm, teren pod drogami, ruch pojazdów, cruise, osady…) |
+| `npm run lint` | ESLint, w tym zakaz `Math.random` i funkcji trygonometrycznych w generatorze |
+| `npm run build` | build produkcyjny do `dist/` |
+| `npm run preview` | podgląd buildu produkcyjnego |
+
+## Sterowanie
+
+- **W/S lub ↑/↓**: gaz i hamulec (po zatrzymaniu S cofa) · **A/D lub ←/→**: skręt · **spacja**: ręczny
+- **C**: tryb cruise. Auto jedzie samo prawym pasem i zwalnia przed zakrętami i w miejscowościach. **←/→** wybiera kierunek na najbliższym skrzyżowaniu, **↑/↓** zmienia prędkość.
+- **1/2/3**: auto, motocykl, tir · **V**: kamera z tyłu / z kabiny · **K**: asystent pasa · **R**: powrót na drogę
+- **M**: mapa (mała, pełnoekranowa; kółko myszy przybliża) · **J**: dziennik odkryć · **N**: skok na skrzyżowanie
+- **L**: światła · **T**: zatrzymanie pory dnia · **H**: +1 godzina · **U**: dźwięk
+- **Esc**: menu · **F3**: statystyki (FPS, chunki, draw calle) · **G**: lot swobodny
+
+Pad (Gamepad API): lewa gałka skręca, prawy spust to gaz, lewy hamulec, przycisk A to ręczny.
+
+## Wdrożenie na Netlify
+
+Repozytorium podłączone do Netlify buduje się samo według `netlify.toml`: najpierw lint i testy, potem `npm run build`, publikacja katalogu `dist`. Pliki z hashem w nazwie mają nagłówek cache na rok.
+
+Ręcznie (Netlify CLI): `npm run build`, a potem `netlify deploy --prod --dir dist`.
+
+## Sprawdzenie determinizmu w przeglądarce
+
+Strona `/?check=determinism` liczy odcisk świata (hash geometrii kilku chunków) i porównuje go z wartością zamrożoną w testach. Każda przeglądarka (Chrome, Firefox, Safari) powinna pokazać „zgodny”. Inny wynik oznacza, że ta przeglądarka liczy inny świat.
+
+## Jak to działa (w skrócie)
+
+- `src/core`: hashe, PRNG i szum bez trygonometrii, czyli wspólna, deterministyczna podstawa.
+- `src/world`: teren, sieć dróg (regiony, autostrady, drogi krajowe), ulice, osady, budynki, drzewa, nazwy. Czyste funkcje współrzędnych i seeda; działają w workerach i na wątku głównym.
+- `src/worker`: generacja chunków (teren, drogi, obiekty) i przekazanie gotowych buforów.
+- `src/render`: streaming chunków z LOD i floating origin, kamery, modele pojazdów, niebo, dzień i noc.
+- `src/vehicle`: model jazdy, cruise, pozycja w grafie dróg.
+- `src/ui`, `src/audio`, `src/save.ts`: HUD, menu, mapa, dziennik, dźwięk syntezowany w Web Audio, zapis.
+
+Szczegóły i decyzje projektowe: [PLAN.md](PLAN.md).

@@ -1,0 +1,418 @@
+# Endless Road — plan wdrożenia MVP
+
+Relaksująca gra przeglądarkowa: niekończąca się jazda autem, motocyklem lub tirem po świecie generowanym proceduralnie i deterministycznie z seeda. Ten sam seed daje zawsze ten sam świat: te same drogi, miasteczka, wsie i zakłady.
+
+Hosting docelowo na Netlify jako statyczna strona. W MVP nie ma backendu ani zapisu sieciowego, stan trzymamy tylko w `localStorage`.
+
+---
+
+## 1. Założenia MVP
+
+**Cel:** po wpisaniu seeda (albo wylosowaniu go) gracz jedzie bez końca po spójnej sieci dróg. Po drodze mija wsie, miasteczka, zakłady i autostrady, a każda z tych miejscowości ma własną nazwę. Gra nie ma presji, punktów, wypadków ani limitu czasu.
+
+**W zakresie MVP:**
+- deterministyczny, nieskończony świat w chunkach (teren, drogi, osady, roślinność),
+- hierarchiczna sieć dróg: autostrady, drogi krajowe i lokalne, skrzyżowania, węzły,
+- 3 pojazdy: auto osobowe, motocykl, tir (z naczepą),
+- prosty, arkadowy model jazdy oraz tryb „cruise”, w którym pojazd sam trzyma pas, a gracz wybiera tylko kierunek na skrzyżowaniach,
+- cykl dnia i nocy, mgła, światła pojazdu, proste dźwięki silnika i otoczenia,
+- minimapa i mapa pełnoekranowa generowane z tych samych danych co świat,
+- nazwy miejscowości, tablice wjazdowe i dziennik odkrytych miejsc,
+- seed oraz pozycja w URL (`?seed=...&x=...&z=...`), więc miejscem można się podzielić linkiem,
+- zapis lokalny: ostatni seed, pozycja, pojazd i odkryte miejsca.
+
+**Poza MVP:**
+- ruch uliczny (NPC) i piesi,
+- pogoda (deszcz, śnieg),
+- radio i muzyka proceduralna,
+- konta, chmura, rankingi, multiplayer,
+- fizyka zderzeń i uszkodzenia,
+- jazda terenowa poza drogami. W MVP zjazd z drogi jest możliwy, ale mocno spowalnia.
+
+---
+
+## 2. Stos technologiczny
+
+| Obszar | Wybór | Dlaczego |
+|---|---|---|
+| Język | TypeScript | Generator jest złożony, a typy pilnują struktur danych |
+| Bundler | Vite | Szybki dev server i statyczny build w `dist/`, który Netlify serwuje bez konfiguracji |
+| Rendering | Three.js | Dojrzały silnik 3D z instancingiem, mgłą i cieniami, bez narzutu pełnego silnika gry |
+| Styl grafiki | low-poly, flat shading, kolory wierzchołków | Tani w renderowaniu, spokojny i czytelny, nie wymaga tekstur |
+| Generowanie w tle | Web Worker (+ `comlink`) | Generacja chunków nie blokuje klatek |
+| Fizyka | własny, prosty model arkadowy | Silnik fizyczny to dla relaksacyjnej jazdy przerost formy |
+| Audio | Web Audio API (oscylatory i szum) | Brak assetów do ładowania, dźwięk silnika zależy od obrotów |
+| UI | czysty DOM i CSS (opcjonalnie Preact) | Interfejs jest mały: menu, HUD, mapa |
+| Testy | Vitest | Testy determinizmu i logiki generatora |
+| Hosting | Netlify | `npm run build`, katalog publikacji `dist` |
+
+---
+
+## 3. Determinizm — zasady fundamentalne
+
+To najważniejsza część projektu. Złamanie tych zasad oznacza, że „ten sam seed” nie da tego samego świata.
+
+1. **Zakaz `Math.random()` w kodzie generatora.** Każda losowość idzie z własnego PRNG, na przykład `sfc32` albo `mulberry32`.
+2. **Losowość adresowana współrzędnymi, a nie sekwencyjna.** Każda decyzja ma swój klucz:
+   `rng = prng(hash(worldSeed, warstwa, cellX, cellZ, indeks))`.
+   Wynik nie zależy więc od kolejności ładowania chunków ani od trasy, którą jechał gracz.
+3. **Hash na liczbach całkowitych** (`Math.imul`, przesunięcia bitowe, w stylu xxHash lub murmur). Jest identyczny we wszystkich przeglądarkach.
+4. **Bez `Math.sin`/`cos`/`exp` w decyzjach dyskretnych** (czy tu stoi wieś, czy tu jest droga). Wyniki tych funkcji mogą się różnić na ostatnim bicie między V8, SpiderMonkey i JSC. Szum terenu liczymy własnym szumem gradientowym (OpenSimplex2 lub value noise) opartym na hashu i wielomianach. Funkcje trygonometryczne wolno stosować tylko w geometrii wizualnej, gdzie drobna różnica nic nie zmienia.
+5. **Lokalność:** zawartość chunku zależy wyłącznie od seeda i danych z ograniczonego sąsiedztwa (np. komórki regionu ±1). Bez tego nie da się generować nieskończonego świata na żądanie.
+6. **Wersjonowanie generatora:** `GENERATOR_VERSION` trafia do URL i zapisu. Zmiana algorytmu oznacza nową wersję, więc stare linki nie pokazują po cichu innego świata.
+7. **Seed tekstowy:** gracz może wpisać „mazury” albo „123”. String zamieniamy hashem na 32-bitowy `worldSeed`.
+
+---
+
+## 4. Architektura świata (generacja hierarchiczna)
+
+Świat generujemy w warstwach, od największej skali do najmniejszej. Każda warstwa używa tylko warstw powyżej i lokalnego sąsiedztwa.
+
+```
+Warstwa 0  Makro-teren      szum niskiej częstotliwości: niziny, wyżyny, góry, jeziora
+Warstwa 1  Regiony (~4 km)  w każdej komórce siatki jedno „centrum” (miasto/miasteczko)
+Warstwa 2  Autostrady       graf łączący centra wybranych regionów
+Warstwa 3  Drogi krajowe    łączą miasteczka z sąsiednimi regionami i autostradą
+Warstwa 4  Osady (~1 km)    wsie, zakłady, farmy w podkomórkach, drogi lokalne
+Warstwa 5  Chunk (256 m)    siatka terenu, geometria dróg, budynki, drzewa
+```
+
+### 4.1 Teren
+- Wysokość: `h(x,z)` = fBm z kilku oktaw szumu plus maska „biomu” (płasko, pagórki, góry).
+- Jeziora i rzeki w MVP: jeziora jako obszary poniżej poziomu wody. Rzeki odkładamy na później.
+- **Drogi spłaszczają teren.** Wysokość końcowa w punkcie to mieszanka terenu i wysokości najbliższej drogi, ważona odległością od osi drogi (pobocze, skarpa). Dlatego funkcja terenu musi znać drogi w sąsiedztwie chunku.
+
+### 4.2 Regiony i osady
+- Siatka regionów co ok. 4 km z jitterowanym punktem centralnym (pozycja z hasha komórki).
+- Typ centrum z hasha i terenu: `miasto` (rzadko), `miasteczko`, `wieś`, a w górach lub nad jeziorem `brak`.
+- Podkomórki ok. 1 km wewnątrz regionu: z określonym prawdopodobieństwem wieś, zakład (fabryka, magazyn, tartak, elektrownia wiatrowa, stacja paliw przy drodze), farma.
+- Gęstość osad modulowana szumem: są obszary gęsto zaludnione i puste przestrzenie, co pomaga w odbiorze relaksującym.
+
+### 4.3 Sieć dróg — kluczowy algorytm
+Sieć musi być spójna i nieskończona, a jednocześnie liczona lokalnie.
+
+- **Autostrady:** każda komórka regionu rozważa połączenie z 4 sąsiadami (E, S, a do tego przekątne z mniejszą szansą). Decyzję o krawędzi A–B podejmujemy hashem z *posortowanej* pary `(A,B)`, więc obie strony zgadzają się bez komunikacji. Gwarancja spójności: w siatce „co N-ta kolumna i co M-ty rząd” autostrada jest zawsze. Z tego powstaje nieregularna, ale spójna sieć.
+- **Drogi krajowe:** łączą centrum regionu z centrami sąsiadów, jeśli nie łączy ich autostrada, i z najbliższym węzłem autostrady.
+- **Drogi lokalne:** każda wieś czy zakład łączy się z najbliższą drogą wyższej klasy, szukaną w sąsiedztwie ±1 komórki.
+- **Kształt drogi:** linia prosta między węzłami zostaje zaburzona deterministycznie, z punktami kontrolnymi przesuwanymi szumem lub hashem, a potem wygładzona splajnem (Catmull-Rom lub odcinki z łukami). Trasa omija strome zbocza: punkty kontrolne przesuwamy w stronę mniejszego nachylenia.
+- **Skrzyżowania i węzły:** przecięcia segmentów wykrywane w obrębie komórki tworzą węzeł grafu. Autostrada z drogą niższej klasy daje w MVP uproszczony węzeł (estakada plus zjazd) albo zwykłe skrzyżowanie, jeśli zjazd jest za trudny.
+- **Ulice w osadach:** wieś to ulica główna plus 1–3 boczne. Miasteczko to mała siatka ulic wokół rynku.
+- **Reprezentacja:** graf `RoadNode`/`RoadEdge { klasa, pasy, splajn, szerokość }`. Chunk pobiera krawędzie przecinające jego bounding box.
+
+### 4.4 Zawartość chunku
+- Siatka terenu ok. 64×64 wierzchołki na 256 m, kolor wierzchołka zależny od wysokości, nachylenia i biomu. LOD: dalsze chunki dostają rzadszą siatkę.
+- Geometria drogi: wstęga wzdłuż splajnu, linie (ciągła, przerywana) w kolorze wierzchołków, pobocza, bariery na autostradzie, słupki.
+- Budynki: proceduralne bryły (prostopadłościan plus dach dwuspadowy lub płaski) z parametrów (szerokość, wysokość, kolor, typ). Renderowane przez `InstancedMesh` według typu.
+- Obiekty: drzewa liściaste i iglaste, lasy z maski szumu, latarnie w osadach, tablice miejscowości, kominy i silosy przy zakładach, turbiny wiatrowe.
+- Unikamy kolizji obiektów z drogą: test odległości od splajnu przed postawieniem drzewa czy budynku.
+
+### 4.5 Nazwy miejscowości
+- Generator sylabowy o polskim brzmieniu („Wólka”, „-owo”, „-ice”, „Górne/Dolne”, „Stare/Nowe”) seedowany hashem osady.
+- Zakłady: „Tartak Brzezina”, „Zakład Mleczarski Kępice” i podobne.
+
+---
+
+## 5. Streaming chunków i wydajność
+
+- Pierścień ładowania wokół pojazdu: np. promień 3 chunków w pełnym LOD i 6 w niskim. Chunki za plecami zwalniamy.
+- Kolejka priorytetów: najpierw chunki przed maską, w kierunku jazdy.
+- **Web Worker** generuje dane chunku (heightmap, geometria jako `Float32Array`) i przekazuje je jako *transferable*, bez kopiowania. Wątek główny tylko tworzy `BufferGeometry`.
+- Cache (LRU) dla warstw regionów i dróg, bo sąsiednie chunki pytają o te same komórki.
+- **Floating origin:** gdy pojazd odjedzie np. 2 km od (0,0), przesuwamy cały świat. Bez tego w odległości dziesiątek kilometrów pojawia się drganie float32 w GPU.
+- Budżet: 60 FPS na średnim laptopie, generacja chunku < 15 ms w workerze, < 300 draw calli (instancing i łączenie geometrii w chunku).
+
+---
+
+## 6. Pojazdy i sterowanie
+
+### 6.1 Model jazdy (arkadowy)
+- Stan: pozycja, kierunek, prędkość, kąt skrętu. Wysokość i nachylenie pojazdu z próbkowania `heightAt()` pod kołami (4 punkty, a dla motocykla 2).
+- Przyspieszenie i hamowanie z krzywej, opór, ograniczenie skrętu zależne od prędkości.
+- Nawierzchnia: asfalt daje pełną przyczepność, trawa mniejszą prędkość maksymalną i lekkie „bujanie”.
+- Delikatny *lane assist*: niewielka siła ciągnąca w stronę środka pasa, którą da się wyłączyć.
+
+### 6.2 Typy pojazdów (parametry, nie osobny kod)
+
+| Pojazd | V max | Przyspieszenie | Skręt | Specyfika |
+|---|---|---|---|---|
+| Auto | 160 km/h | średnie | średni | uniwersalne |
+| Motocykl | 180 km/h | szybkie | zwinny | przechył w zakrętach, niższa kamera |
+| Tir | 90 km/h | wolne | szeroki | naczepa jako przyczepa przegubowa (2 człony), wyższa kamera |
+
+Modele low-poly budowane w kodzie z prostych brył albo jako małe pliki `.glb`.
+
+### 6.3 Tryb „cruise” (kluczowy dla relaksu)
+- Pojazd sam jedzie środkiem pasa ze stałą prędkością.
+- Przed skrzyżowaniem HUD pokazuje strzałki dostępnych kierunków z nazwami celów („← Kępice 3 km”, „↑ A2”). Gracz wybiera kierunek strzałkami albo jedzie prosto.
+- Wymaga, żeby pojazd znał swoją pozycję w grafie (bieżąca krawędź i parametr `t`). Ta sama informacja zasila nawigację i drogowskazy.
+
+### 6.4 Sterowanie
+- Klawiatura: WASD lub strzałki, `C` włącza cruise, `V` zmienia kamerę, `M` otwiera mapę, `L` przełącza światła.
+- Gamepad (Gamepad API): w MVP podstawowe mapowanie.
+- Mobile: poza MVP, choć warto nie zamykać sobie tej drogi w UI.
+
+### 6.5 Kamera
+Kamera z tyłu z wygładzonym podążaniem, kamera z kabiny lub kasku oraz kamera „kinowa”, która co jakiś czas przeskakuje na statyczny punkt przy drodze (tryb relaksacyjny).
+
+---
+
+## 7. Atmosfera
+
+- **Cykl dnia i nocy:** pozycja słońca, kolor nieba (gradient w shaderze), kolor mgły zsynchronizowany z niebem. Pełna doba trwa ok. 20 minut, z opcją zatrzymania pory dnia.
+- Nocą: światła pojazdu (reflektor punktowy), okna budynków i latarnie przez emisyjne kolory wierzchołków (bez prawdziwych świateł, żeby nie zabić wydajności).
+- **Mgła wykładnicza** maskuje granicę ładowania chunków i buduje nastrój.
+- **Audio:** silnik (oscylator z filtrem, wysokość zależna od obrotów), szum toczenia zależny od prędkości i nawierzchni, ambient (wiatr, ptaki za dnia, świerszcze nocą).
+- Spokojna paleta barw, brak agresywnych efektów.
+
+---
+
+## 8. UI i odkrywanie
+
+- **Ekran startowy:** pole seeda, przycisk „losuj”, wybór pojazdu, „kontynuuj” (z `localStorage`).
+- **HUD (minimalny, do ukrycia):** prędkość, nazwa bieżącej drogi lub miejscowości, minimapa, godzina w grze.
+- **Tablica wjazdowa:** przy wjeździe do osady łagodny napis „Kępice” na kilka sekund.
+- **Mapa (`M`):** renderowana w canvas 2D z warstw generatora (regiony, drogi, osady), bez renderowania 3D. Odkryte obszary są pokazane w pełni, reszta pod „mgłą wojny” albo przyciemniona (do decyzji). Przewijanie i zoom.
+- **Dziennik odkryć:** lista odwiedzonych miejscowości i zakładów, licznik przejechanych km.
+- **Udostępnianie:** przycisk „kopiuj link” z seedem, pozycją i wersją generatora.
+- **Ustawienia:** jakość (zasięg widzenia, cienie), głośność, lane assist, jednostki.
+
+---
+
+## 9. Struktura kodu
+
+```
+endless_road/
+├─ index.html
+├─ netlify.toml
+├─ src/
+│  ├─ main.ts                 # bootstrap, pętla gry
+│  ├─ core/
+│  │  ├─ hash.ts              # hash całkowitoliczbowy, seed ze stringa
+│  │  ├─ prng.ts              # sfc32 / mulberry32
+│  │  ├─ noise.ts             # deterministyczny szum 2D + fBm
+│  │  └─ math.ts              # wektory, splajny, odległość punkt–krzywa
+│  ├─ world/
+│  │  ├─ terrain.ts           # heightAt(x,z), biomy
+│  │  ├─ regions.ts           # warstwa regionów i centrów
+│  │  ├─ roads.ts             # graf dróg: autostrady, krajowe, lokalne
+│  │  ├─ settlements.ts       # osady, zakłady, rozmieszczenie budynków
+│  │  ├─ names.ts             # generator nazw
+│  │  ├─ chunk.ts             # składanie danych chunku
+│  │  └─ worldQuery.ts        # API: heightAt, roadAt, nearestSettlement…
+│  ├─ worker/
+│  │  └─ chunkWorker.ts       # generacja chunków w tle
+│  ├─ render/
+│  │  ├─ scene.ts             # Three.js, światło, niebo, mgła
+│  │  ├─ chunkMeshes.ts       # BufferGeometry z danych workera
+│  │  ├─ instancing.ts        # drzewa, budynki
+│  │  └─ streaming.ts         # pierścień chunków, LOD, floating origin
+│  ├─ vehicle/
+│  │  ├─ vehicle.ts           # model jazdy
+│  │  ├─ presets.ts           # auto / motocykl / tir
+│  │  ├─ cruise.ts            # autopilot po grafie
+│  │  └─ camera.ts
+│  ├─ audio/engine.ts
+│  ├─ ui/                     # menu, HUD, mapa, dziennik
+│  └─ save/storage.ts         # localStorage + URL params
+└─ tests/
+   ├─ determinism.test.ts     # ten sam seed → ten sam hash danych chunku
+   └─ roads.test.ts           # spójność, symetria krawędzi
+```
+
+Zasada: `core/` i `world/` są czyste, bez Three.js i DOM, dzięki czemu działają w workerze, w testach i w generatorze mapy 2D.
+
+---
+
+## 10. Etapy wdrożenia
+
+Szacunki zakładają jedną osobę pracującą w trybie hobbystycznym. Każdy etap kończy się czymś, co da się uruchomić.
+
+### M0 — Szkielet projektu (0,5 dnia)
+- Vite + TS + Three.js + Vitest, ESLint i Prettier.
+- `netlify.toml` (`command = "npm run build"`, `publish = "dist"`), pierwszy deploy „hello cube” na Netlify przez Git.
+- **Gotowe gdy:** pod adresem Netlify kręci się sześcian.
+
+### M1 — Rdzeń deterministyczny (1–2 dni)
+- `hash`, `prng`, `noise`, seed ze stringa.
+- Testy: ten sam seed daje identyczne wartości, różne seedy dają różne. Snapshot wartości dla kilku seedów, żeby zmiana algorytmu była od razu widoczna.
+- **Gotowe gdy:** testy przechodzą, a w kodzie `world/` nie ma ani jednego `Math.random`. Pilnuje tego reguła ESLint `no-restricted-properties`.
+
+### M2 — Teren i streaming chunków (3–4 dni)
+- `heightAt`, siatka chunku, kolory wierzchołków, mgła.
+- Streaming wokół kamery debugowej (latająca kamera), worker, transferables, LRU.
+- Floating origin.
+- **Gotowe gdy:** da się przelecieć 20 km bez przycięć i bez widocznych szwów między chunkami.
+
+### M3 — Sieć dróg (5–7 dni, najtrudniejszy etap)
+- Warstwa regionów i centrów.
+- Autostrady i drogi krajowe jako graf, splajny i omijanie stromizn.
+- Spłaszczanie terenu pod drogą, geometria jezdni z oznakowaniem.
+- Debugowy podgląd grafu w canvas 2D, który przyda się później jako mapa.
+- Testy: symetria krawędzi (A widzi B ⇔ B widzi A), spójność sieci w obszarze 20×20 regionów, determinizm.
+- **Gotowe gdy:** z lotu ptaka widać spójną, naturalnie wyglądającą sieć dróg bez urwanych końcówek.
+
+### M4 — Pierwszy pojazd i jazda (3 dni)
+- Model jazdy auta, próbkowanie wysokości, kamera z tyłu, sterowanie klawiaturą.
+- Wykrywanie nawierzchni (droga lub trawa).
+- **Gotowe gdy:** jazda autostradą jest przyjemna i płynna. To pierwszy grywalny build.
+
+### M5 — Osady, zakłady i drogi lokalne (4–5 dni)
+- Podkomórki: wsie, zakłady, farmy, a do tego drogi lokalne i ulice.
+- Proceduralne budynki z instancingiem, drzewa i lasy, tablice miejscowości.
+- Generator nazw.
+- **Gotowe gdy:** jadąc, regularnie mija się nazwane wsie i miasteczka, a świat nie wygląda na pusty.
+
+### M6 — Cruise, skrzyżowania i drogowskazy (3 dni)
+- Pozycja pojazdu w grafie, autopilot, wybór kierunku na skrzyżowaniu, drogowskazy w HUD.
+- **Gotowe gdy:** da się jechać 30 minut, naciskając tylko strzałki na skrzyżowaniach.
+
+### M7 — Motocykl i tir (2–3 dni)
+- Presety parametrów, przechył motocykla, naczepa tira (przegub), kamery per pojazd.
+- **Gotowe gdy:** każdy z 3 pojazdów prowadzi się wyraźnie inaczej.
+
+### M8 — Atmosfera (3 dni)
+- Niebo, cykl dnia i nocy, światła, emisja okien i latarni.
+- Audio: silnik, toczenie, ambient.
+- **Gotowe gdy:** nocna jazda autostradą wygląda i brzmi „chillowo”.
+
+### M9 — UI, zapis, mapa, odkrycia (3–4 dni)
+- Menu startowe, HUD, mapa pełnoekranowa, dziennik odkryć.
+- `localStorage` oraz parametry URL, link do udostępnienia.
+- **Gotowe gdy:** po zamknięciu i otwarciu karty gra wraca w to samo miejsce, a link otwarty w innej przeglądarce pokazuje ten sam świat.
+
+### M10 — Wydajność, testy przeglądarek, wydanie (2–3 dni)
+- Profilowanie (draw calle, czas generacji chunku, GC), presety jakości.
+- Test determinizmu cross-browser: Chrome, Firefox i Safari liczą hash danych chunku dla tych samych współrzędnych, a wyniki porównujemy (np. ukryta strona `/debug`).
+- Ekran ładowania, favicon, meta tagi, nagłówki cache w `netlify.toml` dla assetów z hashem w nazwie.
+- **Gotowe gdy:** MVP jest na produkcji Netlify.
+
+**Razem:** ok. 30–40 dni roboczych. Najwięcej ryzyka niesie M3, dlatego idzie wcześnie, zaraz po terenie.
+
+---
+
+## Stan realizacji (27.11.2026)
+
+Wszystkie etapy M0–M10 są zaimplementowane: 70 testów, lint i build przechodzą.
+
+| Etap | Stan | Uwagi |
+|---|---|---|
+| M0–M2 | gotowe | |
+| M3 | gotowe | Teren nigdy nie wystaje ponad jezdnię na żadnym LOD (test regresji). Wyżej położona droga może lekko „wisieć”; boczne ścianki zakrywają to jak nasyp. |
+| M4 | gotowe | Asystent pasa, kolizje z barierą i budynkami. |
+| M5 | gotowe | Miasteczka, wsie, zakłady, gospodarstwa, ulice lokalne (skrzyżowania T), budynki, lasy, nazwy i tablice. |
+| M6 | gotowe | Cruise jedzie samo; test: 10 minut z losowymi skrętami, ponad 99,5% czasu na jezdni. |
+| M7 | gotowe | Motocykl z przechyłem, tir z naczepą przegubową, kamery per pojazd. |
+| M8 | gotowe | Niebo, doba w 20 min, okna i latarnie, reflektor, dźwięk syntezowany. |
+| M9 | gotowe | Menu, zapis w localStorage, link, mapa pełnoekranowa, dziennik odkryć. |
+| M10 | wdrożone | https://endless-road.netlify.app (wdrożenie ręczne z Netlify CLI). Presety jakości, wyprzedzające wczytywanie danych, strona `?check=determinism`. Zostało: automatyczne wdrożenia z repozytorium oraz sprawdzenie w Firefoxie i Safari. |
+
+Znane uproszczenia MVP: skrzyżowania tylko w węzłach regionów (płaskie place, także dla autostrad), rzadkie przecięcia dróg bez skrzyżowania, brak ruchu ulicznego, kolizje tylko z barierą i budynkami (drzewa są „przenikalne”).
+
+---
+
+## 11. Definicja ukończenia MVP
+
+- [ ] Ten sam seed daje identyczny świat w Chrome, Firefox i Safari (test hashy chunków).
+- [ ] Da się jechać w dowolnym kierunku co najmniej 100 km bez błędów, szwów i drgań.
+- [ ] Sieć dróg jest spójna: z każdej osady da się dojechać do autostrady.
+- [ ] Świat zawiera autostrady, drogi krajowe i lokalne, miasteczka, wsie i zakłady, wszystkie z nazwami.
+- [ ] 3 grywalne pojazdy i tryb cruise.
+- [ ] Cykl dnia i nocy oraz dźwięk.
+- [ ] Mapa, dziennik odkryć, link z seedem i pozycją.
+- [ ] Stabilne 60 FPS na średnim laptopie (preset „średni”).
+- [ ] Wdrożone na Netlify z automatycznym buildem z repozytorium Git.
+
+---
+
+## 12. Ryzyka i jak je ograniczyć
+
+| Ryzyko | Skutek | Mitigacja |
+|---|---|---|
+| Drogi wyglądają sztucznie (siatka) | Świat jest nudny | Jitter centrów, zaburzanie splajnów szumem, omijanie zboczy, losowe pomijanie krawędzi przy gwarantowanej spójności |
+| Drogi „przecinają” teren lub wiszą w powietrzu | Brzydkie, jazda się psuje | Teren liczony *po* drogach (spłaszczanie), test wizualny z lotu ptaka |
+| Różnice float między przeglądarkami | Różne światy z jednego seeda | Decyzje na liczbach całkowitych, własny szum bez trygonometrii, test cross-browser w M10 |
+| Przycięcia przy generacji | Psuje relaks | Worker, transferables, kolejka priorytetów, budżet czasu na klatkę przy tworzeniu meshy |
+| Drganie po długiej jeździe | Artefakty | Floating origin od M2 |
+| Węzły autostradowe są złożone | Rozrost M3 | W MVP uproszczone skrzyżowania lub estakady bez pełnych zjazdów, pełne węzły w kolejnych wersjach |
+| Monotonia | Gracz się nudzi | Biomy, zmienna gęstość osad, unikalne obiekty (wiatraki, kominy, jeziora), pora dnia |
+
+---
+
+## 13. Rozwój po MVP
+
+Ocena MVP (27.11.2026): pomysł się broni, ale silnik świata trzeba przebudować. Sieć dróg wygląda jak siatka połączonych punktów. Brakuje dużych miast. Drogi krajowe nie reagują na trudny teren. Ulice w miasteczkach są ubogie. Skrzyżowania (płaskie place, także na autostradzie) są nie do przyjęcia.
+
+Każdy etap kończy się wdrożeniem na Netlify. Zmiany generatora podnoszą `GENERATOR_VERSION` i zamrażają nowy odcisk świata.
+
+### Etap 1 — Porządek i stabilność (krótko)
+- Repozytorium git, a potem GitHub i automatyczne wdrożenia z Netlify (lint i testy przed każdym deployem).
+- Zapis odporny na zmianę generatora: po zmianie wersji pozycja z zapisu trafia na najbliższą drogę nowego świata zamiast na start.
+- Three.js w osobnym pliku (lepszy cache przeglądarki) i ekran ładowania do czasu pierwszych chunków.
+- Pomiar płynności w przeglądarce. Determinizm sprawdzony w Firefoxie i Safari (`?check=determinism`).
+- **Gotowe gdy:** każdy push na GitHub sam się testuje i wdraża, a nowa wersja generatora nie psuje zapisu.
+
+### Etap 2 — Silnik świata v2 (najważniejszy, kilka tygodni)
+Cel: świat, który z lotu ptaka i zza kierownicy przypomina prawdziwą sieć osadniczą i drogową.
+
+**2.1 Hierarchia osad**
+- Duże miasta co kilkadziesiąt km (rzadka makrosiatka, np. ~40 km z jitterem, przesunięta od gór i jezior). Pod nimi miasta średnie, miasteczka, wsie, przysiółki.
+- Wielkość osady wyznacza promień, gęstość zabudowy, liczbę wlotów i udział przemysłu. Miasta przyciągają drogi; między nimi są puste przestrzenie, lasy i pola.
+
+**2.2 Sieć szkieletowa zamiast siatki**
+- Autostrady łączą duże miasta: graf bliskości (relative neighborhood / Gabriel) liczony lokalnie z makrokomórek ±2. Bez kierunków „co N-tą kolumnę”.
+- Drogi krajowe łączą miasta średnie i miasteczka z miastami. Drogi wojewódzkie i powiatowe łączą miasteczka między sobą i ze wsiami. Każda klasa ma swój graf bliskości, więc sieć jest nieregularna, ale spójna.
+- Test: spójność, brak dublujących się równoległych krawędzi, z każdej wsi da się dojechać do autostrady.
+
+**2.3 Trasowanie zależne od terenu**
+- Trasa drogi krajowej powstaje z wyszukiwania najtańszej ścieżki (A\* na rzadkiej siatce w korytarzu między węzłami). Koszt to nachylenie, woda i długość, liczone deterministycznie na liczbach całkowitych.
+- W górach i na pagórkach drogi kluczą: wiją się dolinami, okrążają wzgórza, a w ostateczności robią serpentyny. Na równinie są prawie proste.
+- Autostrada ma duże promienie łuków i ograniczone pochylenie. Teren pokonuje nasypami, przekopami i wiaduktami, nie zakrętami.
+- Promień łuku dopasowany do klasy drogi. Cruise i drogowskazy dostają bezpieczną prędkość z krzywizny.
+
+**2.4 Jeden generator ulic dla każdej osady**
+- Rozrost ulic wzdłuż pola kierunków (tensor field): regularne kwartały w centrum, organiczne ulice na obrzeżach, dopasowanie do terenu i wody.
+- Szkielet miasta: wloty dróg krajowych przechodzą w arterie, obwodnica, centrum z rynkiem, osiedla bloków, domy jednorodzinne, strefy przemysłowe przy wylotach i węzłach autostrady (hale, magazyny, kominy, bocznice).
+- Kwartały dzielone na działki. Typ zabudowy zależy od odległości od centrum i od klasy ulicy.
+- Ten sam mechanizm w mniejszej skali: miasteczko (rynek i kilka ulic plus osiedle), wieś (ulicówka, owalnica, przysiółki), zakład z drogą dojazdową i placem.
+
+**2.5 Skrzyżowania dróg zwykłych**
+- Prawdziwa geometria zamiast placów: łuki krawędzi jezdni, pasy do skrętu, wyspy kanalizujące, linie zatrzymania, przejścia dla pieszych w osadach, znaki pierwszeństwa.
+- Typy dobierane do klas i kątów dróg: T, X, Y, skrzyżowanie z przesunięciem, rondo (miasta, przecięcia dróg krajowych), sygnalizacja w dużych miastach.
+- Przecięcia dróg bez skrzyżowania znikają: każde przecięcie to skrzyżowanie albo wiadukt.
+
+**2.6 Węzły autostradowe i wielopoziomowość**
+- Bezkolizyjne węzły: koniczyna, trąbka, karo (diament), węzeł autostrada–autostrada. Mają łącznice, pasy wyłączania i włączania oraz wiadukty.
+- Przecięcie autostrady z drogą bez węzła to wiadukt. Do tego MOP-y i stacje paliw.
+- Silnik musi znać kilka poziomów dróg: teren nie jest spłaszczany pod wiaduktem, `roadAt` wybiera jezdnię po wysokości pojazdu, geometria ma przęsła i podpory.
+- Cruise, śledzenie trasy i drogowskazy obsługują zjazdy („Zjazd 23 Kępice”) zamiast wyboru wylotu na placu.
+
+**2.7 Rzeki i mosty (rozszerzenie, gdy wielopoziomowość już działa)**
+- Rzeki płynące dolinami do jezior, mosty na każdej drodze, która je przecina.
+
+**2.8 Wydajność i narzędzia**
+- Generacja miasta jest cięższa: cache w obrębie komórki miasta, budżet ms na chunk w workerze, LOD budynków.
+- Podgląd 2D sieci i ulic (strona debug) do szybkiej oceny wyglądu bez jazdy.
+
+Kolejność: 2.1 i 2.2 (widać od razu na mapie), 2.3, 2.4, 2.5, 2.6, potem 2.7. Każdy krok to osobna wersja generatora i osobne wdrożenie.
+
+**Gotowe gdy:** co kilkadziesiąt km jest duże miasto z ulicami, osiedlami i strefą przemysłową. Drogi krajowe kluczą w górach. Na autostradzie nie ma żadnego skrzyżowania w poziomie. Każde skrzyżowanie drogi krajowej ma pełną geometrię.
+
+### Etap 3 — Planowanie trasy
+- Kliknięcie miejscowości na mapie wyznacza trasę (A\* po grafie dróg). Cruise sam wybiera zjazdy, a mapa i drogowskazy prowadzą do celu.
+
+### Etap 4 — Żywy świat
+- Ruch uliczny: auta, ciężarówki, ciągniki na tej samej logice co cruise, pojawiające się i znikające wokół gracza.
+- Kolizje z drzewami i latarniami.
+
+### Etap 5 — Atmosfera
+- Pogoda i pory roku z seeda i czasu (deszcz, mgła o świcie, śnieg).
+- Proceduralne radio i ambient muzyczny.
+- Tryb fotograficzny i „pocztówki” z linkiem do miejsca.
+
+### Etap 6 — Odkrywanie
+- Unikalne miejsca: punkty widokowe, wiatraki, zamki, latarnie morskie. Statystyki podróży i „pieczątki” miejscowości.
+- Krainy o różnym charakterze: pojezierze, góry, równiny rolnicze, wybrzeże.
+
+### Etap 7 — Inne urządzenia
+- Sterowanie dotykowe, preset dla telefonów, PWA offline, zmiana klawiszy i ustawienia kamery.
+- Później: zapis w chmurze i współdzielone pocztówki (Netlify Functions i baza danych).
