@@ -46,6 +46,11 @@ const GG_MAX = 2.6 * REGION_SIZE;
  * (dwa końce poza tym oknem są dalej od siebie niż najdłuższa krawędź).
  */
 export const EDGE_REACH = 2;
+/**
+ * Zasięg wyprzedzającego liczenia połączeń wokół regionu: drogi węzłów ±EDGE_REACH
+ * sięgają do ±3 komórek, a ich kształt zależy od cięciw węzłów kolejne ±3 dalej.
+ */
+const WARM_REACH = EDGE_REACH + 6;
 /** Okno (w komórkach siatki miast danej klasy), z którego bierzemy pary miast tras. */
 const ROUTE_WINDOW = 4;
 /**
@@ -315,6 +320,11 @@ export class RegionGrid {
   isMidRep(i: number, j: number): boolean {
     const [ci, cj] = this.midRep(floorDiv(i, MID), floorDiv(j, MID));
     return ci === i && cj === j;
+  }
+
+  /** Deterministyczna liczba z [0, 1) dla węzła (i, j) i celu `salt` (decyzje zależne od seeda). */
+  roll(i: number, j: number, salt: number): number {
+    return toUnitFloat(hash3(this.sTier, i, j, salt));
   }
 
   /** Wielkość miejscowości w węźle (i, j). */
@@ -636,8 +646,9 @@ export class RegionGrid {
     for (const kind of ['highway', 'national'] as const) {
       const size = kind === 'highway' ? MACRO : MID;
       const cells = new Set<string>();
-      for (let dj = -EDGE_REACH; dj <= EDGE_REACH; dj++) {
-        for (let di = -EDGE_REACH; di <= EDGE_REACH; di++) cells.add(key(floorDiv(I + di, size), floorDiv(J + dj, size)));
+      // Okno takie jak dla połączeń niżej: kształty dróg sięgają po cięciwy dalszych węzłów.
+      for (let dj = -WARM_REACH; dj <= WARM_REACH; dj++) {
+        for (let di = -WARM_REACH; di <= WARM_REACH; di++) cells.add(key(floorDiv(I + di, size), floorDiv(J + dj, size)));
       }
       for (const c of cells) {
         const [MI, MJ] = c.split(',').map(Number) as [number, number];
@@ -647,13 +658,16 @@ export class RegionGrid {
           }
         }
         queue.push(() => {
-          for (const [ai, aj, bi, bj] of this.routePairs(kind, MI, MJ)) queue.push(() => void this.route(ai, aj, bi, bj, kind));
-          queue.push(() => void (kind === 'highway' ? this.highwayRoutesNear(MI, MJ) : this.nationalRoutesNear(MI, MJ)));
+          // Trasy wstawiamy na początek kolejki: muszą być gotowe przed liczeniem połączeń węzłów.
+          const tasks = this.routePairs(kind, MI, MJ).map(([ai, aj, bi, bj]) => () => void this.route(ai, aj, bi, bj, kind));
+          tasks.push(() => void (kind === 'highway' ? this.highwayRoutesNear(MI, MJ) : this.nationalRoutesNear(MI, MJ)));
+          queue.unshift(...tasks);
         });
       }
     }
-    for (let j = J - EDGE_REACH - 1; j <= J + EDGE_REACH + 1; j++) {
-      for (let i = I - EDGE_REACH - 1; i <= I + EDGE_REACH + 1; i++) queue.push(() => void this.links(i, j));
+    // Połączenia węzłów także w szerszym oknie: kształt drogi zależy od cięciw sąsiednich dróg.
+    for (let j = J - WARM_REACH; j <= J + WARM_REACH; j++) {
+      for (let i = I - WARM_REACH; i <= I + WARM_REACH; i++) queue.push(() => void this.links(i, j));
     }
   }
 

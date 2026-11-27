@@ -521,7 +521,7 @@ renderer.setAnimationLoop((now: number) => {
 
   if (!paused) {
     if (mode === 'drive') {
-      route.update(world, car.x, car.z, car.yaw);
+      route.update(world, car.x, car.z, car.yaw, car.y);
       const manual = controls.read();
       // Ręczny albo zjazd z sieci dróg wyłącza cruise.
       if (cruise.active && (manual.handbrake || !route.leg)) cruise.active = false;
@@ -602,7 +602,7 @@ renderer.setAnimationLoop((now: number) => {
 
     if (mode === 'drive' && !paused) {
       const next = route.next(world);
-      signpost.render(route.label(world), route.exits(world), next?.leg.edge.id ?? null, route.remaining, cruise.active);
+      signpost.render(route.label(world), route.exits(world), next?.leg.edge.id ?? null, route.decision(world), cruise.active);
     } else signpost.hide();
 
     const total = (save.distance[seedText] ?? 0) / 1000;

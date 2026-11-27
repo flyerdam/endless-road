@@ -163,7 +163,7 @@ export class SettlementLayer {
     const edges = this.roads.edgesOfNode(i, j);
 
     // Wzdłuż autostrady nie stoją domy i nie odchodzą od niej ulice.
-    const hosts = edges.filter((e) => e.kind !== 'highway');
+    const hosts = edges.filter((e) => e.kind !== 'highway' && e.kind !== 'ramp');
     const frontages: Frontage[] = [];
     for (const e of hosts) {
       const fromA = e.a.i === i && e.a.j === j;
@@ -173,7 +173,7 @@ export class SettlementLayer {
     }
 
     // Oś siatki ulic: wzdłuż najważniejszej drogi przez miejscowość (bez autostrad).
-    const rank = { national: 0, regional: 1, highway: 2, local: 3 } as const;
+    const rank = { national: 0, regional: 1, highway: 2, ramp: 3, local: 4 } as const;
     const main = [...edges].sort((p, q) => rank[p.kind] - rank[q.kind] || (p.id < q.id ? -1 : 1))[0];
     let ux = 1;
     let uz = 0;
@@ -199,7 +199,7 @@ export class SettlementLayer {
       roads: this.edgesNear(node.x - reach, node.z - reach, node.x + reach, node.z + reach),
       terrain: this.terrain,
       shape: this.shape,
-      plaza: { y: node.y, radius: this.roads.junctionRadius(i, j) * JUNCTION_TRIM },
+      plaza: this.roads.junctionRadius(i, j) > 0 ? { y: node.y, radius: this.roads.junctionRadius(i, j) * JUNCTION_TRIM } : null,
     });
     const streets = plan.streets;
     for (const st of streets) frontages.push({ edge: st, s0: st.trimA + 7, s1: st.trimB - 7 });
@@ -248,7 +248,7 @@ export class SettlementLayer {
   }
 
   private buildEdgeSettlements(e: RoadEdge): Settlement[] {
-    if (e.kind === 'local') return [];
+    if (e.kind === 'local' || e.kind === 'ramp') return [];
     const seed = hashN(this.seed, e.a.i, e.a.j, e.b.i, e.b.j);
     const rng = new Rng(seed);
     const out: Settlement[] = [];
@@ -548,7 +548,7 @@ export class SettlementLayer {
     }
     const a: RegionNode = { i: NaN, j: NaN, x: xs[0]!, z: zs[0]!, y: ys[0]! };
     const b: RegionNode = { i: NaN, j: NaN, x: xs[n - 1]!, z: zs[n - 1]!, y: ys[n - 1]! };
-    return { id, kind: 'local', a, b, routes: [], trimA: hostHalf, trimB: len, xs, zs, ys, ss, count: n, length: len, minX, maxX, minZ, maxZ };
+    return { id, kind: 'local', a, b, routes: [], deckA: 0, deckB: Infinity, trimA: hostHalf, trimB: len, xs, zs, ys, ss, count: n, length: len, minX, maxX, minZ, maxZ };
   }
 }
 

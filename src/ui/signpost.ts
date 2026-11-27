@@ -39,7 +39,8 @@ export class SignpostView {
 
     const head = document.createElement('div');
     head.className = 'signpost-head';
-    head.textContent = `Skrzyżowanie za ${dist}`;
+    // Na autostradzie decyzja zapada na początku zjazdu, przed samym węzłem.
+    head.textContent = exits.some((x) => x.branch > 0) ? `Zjazd za ${dist}` : `Skrzyżowanie za ${dist}`;
     this.root.append(head);
 
     for (const x of exits) {
@@ -47,7 +48,7 @@ export class SignpostView {
       row.className = `signpost-row ${x.label.kind}${x.leg.edge.id === selectedId ? ' selected' : ''}`;
       const arrow = document.createElement('span');
       arrow.className = 'arrow';
-      arrow.textContent = x.arrow;
+      arrow.textContent = x.leg.edge.ramp?.exit ? '↗' : x.arrow;
       const badge = document.createElement('span');
       badge.className = 'badge';
       badge.textContent = x.label.text;

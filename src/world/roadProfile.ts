@@ -11,6 +11,8 @@ export const LANE_OFFSETS: Record<RoadKind, readonly number[]> = {
   highway: [3.825, 7.325],
   national: [1.7375],
   regional: [1.5375],
+  // Zjazd jest jednokierunkowy i ma jeden pas pośrodku.
+  ramp: [0],
   local: [1.5],
 };
 

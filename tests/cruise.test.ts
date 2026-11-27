@@ -40,7 +40,7 @@ function cruiseRun(seedText: string, minutes: number, spec: VehicleSpec = CAR) {
   let turns = 0;
   let plannedTurn = false;
   for (let t = 0; t < minutes * 60; t += DT) {
-    route.update(world, car.x, car.z, car.yaw);
+    route.update(world, car.x, car.z, car.yaw, car.y);
     const id = route.leg?.edge.id ?? '';
     if (id !== lastEdge) {
       if (plannedTurn) turns++;
@@ -49,10 +49,14 @@ function cruiseRun(seedText: string, minutes: number, spec: VehicleSpec = CAR) {
       lastEdge = id;
       decided = false;
     }
-    if (!decided && route.remaining < 400) {
+    // Decyzja przed miejscem rozwidlenia: przy autostradzie to początek zjazdu, nie sam węzeł.
+    if (!decided && route.decision(world) < 400) {
       decided = true;
-      route.select(world, rng.pick([-1, 0, 1] as const));
-      plannedTurn = Math.abs(route.next(world)?.angle ?? 0) > 0.6;
+      // Zjazd z autostrady bierzemy zawsze (leży na prawo od jazdy prosto), dalej losowo.
+      const rampAhead = route.exits(world).some((x) => x.leg.edge.ramp?.exit);
+      route.select(world, rampAhead ? 1 : rng.pick([-1, 0, 1] as const));
+      const next = route.next(world);
+      plannedTurn = next !== null && (next.leg.edge.kind === 'ramp' || Math.abs(next.angle) > 0.6);
     }
     car.update(DT, cruise.input(world, car, route), ground);
     steps++;

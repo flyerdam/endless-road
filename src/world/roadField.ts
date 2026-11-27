@@ -1,5 +1,6 @@
 import { smoothstep } from '../core/math';
 import { CHUNK_SIZE, LOD_RESOLUTION } from './constants';
+import { junctionShape } from './junctionGeometry';
 import { ROAD_SPECS, type RoadEdge, type RoadKind, type RoadNetwork } from './roads';
 
 /** Bok kubełka indeksu przestrzennego (m). */
@@ -16,8 +17,16 @@ const PAD_EMBANKMENT = 25;
 const CORE_EXTRA = LOD_RESOLUTION.map((res) => (CHUNK_SIZE / res) * 1.4143 + 0.5);
 const MAX_CORE_EXTRA = Math.max(...CORE_EXTRA);
 
-const KIND_CODE = { national: 0, highway: 1, junction: 2, local: 3, regional: 4 } as const;
-const KIND_OF_CODE = ['national', 'highway', 'junction', 'local', 'regional'] as const;
+const KIND_CODE = { national: 0, highway: 1, junction: 2, local: 3, regional: 4, ramp: 5 } as const;
+const KIND_OF_CODE = ['national', 'highway', 'junction', 'local', 'regional', 'ramp'] as const;
+
+/**
+ * Wybór poziomu przy zapytaniu z wysokością: jezdnia liczy się, jeśli leży
+ * najwyżej LEVEL_UP m nad pytającym i najwyżej LEVEL_DOWN m pod nim.
+ * Poziomy wiaduktów różnią się o 7,5 m, więc wybór jest jednoznaczny.
+ */
+const LEVEL_UP = 4;
+const LEVEL_DOWN = 4.5;
 
 export type RoadHitKind = RoadKind | 'junction';
 
@@ -36,6 +45,8 @@ export interface RoadHit {
   halfWidth: number;
   /** Czy w tym miejscu stoi bariera w pasie rozdziału. */
   barrier: boolean;
+  /** Płyta mostu: pod nią nie ma gruntu, a po bokach stoją bariery. */
+  deck: boolean;
 }
 
 /**
@@ -49,7 +60,7 @@ export interface RoadHit {
  * identyczne wysokości.
  */
 export class RoadField {
-  /** ax, az, bx, bz, ay, by, inner, outer, halfWidth, kind, barrier, drogaId dla każdego odcinka. */
+  /** ax, az, bx, bz, ay, by, inner, outer, halfWidth, kind, barrier, drogaId, most dla każdego odcinka. */
   private readonly segs: number[] = [];
   /** Bufory robocze heightAt: najbliższy punkt rdzenia każdej drogi. */
   private readonly capIds: number[] = [];
@@ -73,9 +84,9 @@ export class RoadField {
 
     const pads = new Map<string, { x: number; z: number; y: number; i: number; j: number }>();
     for (const e of edges) {
+      // Place tylko w prawdziwych węzłach z drogami naziemnymi (nie na końcu zjazdu przy autostradzie).
       if (e.kind !== 'local') {
-        pads.set(`${e.a.i},${e.a.j}`, e.a);
-        pads.set(`${e.b.i},${e.b.j}`, e.b);
+        for (const n of [e.a, e.b]) if (Number.isFinite(n.i) && roads.junctionRadius(n.i, n.j) > 0) pads.set(`${n.i},${n.j}`, n);
       }
 
       const spec = ROAD_SPECS[e.kind];
@@ -87,13 +98,16 @@ export class RoadField {
       const id = this.nextRoadId++;
       for (let k = 0; k < e.count - 1; k++) {
         const barrier = e.kind === 'highway' && e.ss[k + 1]! > trimA && e.ss[k]! < trimB;
-        this.add(e.xs[k]!, e.zs[k]!, e.xs[k + 1]!, e.zs[k + 1]!, e.ys[k]!, e.ys[k + 1]!, inner, outer, spec.halfWidth, KIND_CODE[e.kind], barrier, id);
+        const mid = (e.ss[k]! + e.ss[k + 1]!) / 2;
+        const deck = mid <= e.deckA || mid >= e.deckB;
+        this.add(e.xs[k]!, e.zs[k]!, e.xs[k + 1]!, e.zs[k + 1]!, e.ys[k]!, e.ys[k + 1]!, inner, outer, spec.halfWidth, KIND_CODE[e.kind], barrier, id, deck);
       }
     }
     for (const p of pads.values()) {
       const r = roads.junctionRadius(p.i, p.j);
-      const inner = r + PAD_MARGIN;
-      this.add(p.x, p.z, p.x, p.z, p.y, p.y, inner, inner + PAD_EMBANKMENT, r, KIND_CODE.junction, false, this.nextRoadId++);
+      // Teren spłaszczamy pod całym placem (z wyokrągleniami), a „skrzyżowanie” dla pojazdu to sam plac.
+      const inner = (junctionShape(roads, p.i, p.j)?.radius ?? r) + PAD_MARGIN;
+      this.add(p.x, p.z, p.x, p.z, p.y, p.y, inner, inner + PAD_EMBANKMENT, r, KIND_CODE.junction, false, this.nextRoadId++, false);
     }
   }
 
@@ -110,6 +124,7 @@ export class RoadField {
     kind: number,
     barrier: boolean,
     roadId: number,
+    deck: boolean,
   ) {
     const reach = Math.max(outer, halfWidth + MAX_CORE_EXTRA);
     const minX = Math.min(ax, bx) - reach;
@@ -119,7 +134,7 @@ export class RoadField {
     if (maxX < this.x0 || minX > this.x0 + this.size || maxZ < this.z0 || minZ > this.z0 + this.size) return;
 
     const index = this.segs.length;
-    this.segs.push(ax, az, bx, bz, ay, by, inner, outer, halfWidth, kind, barrier ? 1 : 0, roadId);
+    this.segs.push(ax, az, bx, bz, ay, by, inner, outer, halfWidth, kind, barrier ? 1 : 0, roadId, deck ? 1 : 0);
     const bx0 = this.bucketOf(minX - this.x0);
     const bx1 = this.bucketOf(maxX - this.x0);
     const bz0 = this.bucketOf(minZ - this.z0);
@@ -177,7 +192,8 @@ export class RoadField {
         }
       }
       const outer = s[o + 7]!;
-      if (d >= outer) continue;
+      // Płyta mostu nie nasypuje terenu (pod nią jest wolna przestrzeń).
+      if (d >= outer || s[o + 12] === 1) continue;
       const inner = s[o + 6]!;
       const w = d <= inner ? 1 : 1 - smoothstep(inner, outer, d);
       if (w > bestW || (w === bestW && (d < bestD || (d === bestD && y < bestY)))) {
@@ -200,7 +216,12 @@ export class RoadField {
    * punkt jest najgłębiej. Zwraca null, gdy w promieniu wpływu nie ma żadnej drogi.
    * Nie wpływa na generację świata, więc remisy nie muszą mieć pełnego porządku.
    */
-  roadAt(x: number, z: number): RoadHit | null {
+  roadAt(x: number, z: number, y?: number): RoadHit | null {
+    // Z wysokością pytającego: najpierw jezdnie na jego poziomie (most nad nim albo pod nim się nie liczy).
+    return y !== undefined && Number.isFinite(y) ? this.pick(x, z, y) : this.pick(x, z);
+  }
+
+  private pick(x: number, z: number, level?: number): RoadHit | null {
     const s = this.segs;
     let best = -1;
     let bestInside = -Infinity;
@@ -220,6 +241,10 @@ export class RoadField {
       const pz = z - (az + dz * t);
       const d = Math.sqrt(px * px + pz * pz);
       if (d >= s[o + 7]!) continue;
+      if (level !== undefined) {
+        const ry = s[o + 4]! + (s[o + 5]! - s[o + 4]!) * t;
+        if (ry - level > LEVEL_UP || level - ry > LEVEL_DOWN) continue;
+      }
       const inside = s[o + 8]! - d;
       if (inside > bestInside) {
         best = o;
@@ -241,6 +266,7 @@ export class RoadField {
       y: s[best + 4]! + (s[best + 5]! - s[best + 4]!) * bestT,
       halfWidth: s[best + 8]!,
       barrier: s[best + 10]! === 1,
+      deck: s[best + 12]! === 1,
     };
   }
 }

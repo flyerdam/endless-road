@@ -1,7 +1,7 @@
 import { REGION_SIZE } from '../world/constants';
 import type { RegionNode } from '../world/regions';
 import { roadLabel, type RoadLabel } from '../world/roadNames';
-import { ROAD_SPECS, type RoadEdge } from '../world/roads';
+import { ROAD_SPECS, samplePoint, type RoadEdge } from '../world/roads';
 import { pointAt } from '../world/settlements';
 import type { World } from '../world/world';
 import { forwardOf, wrapAngle, yawOf } from './vehicle';
@@ -22,6 +22,10 @@ export interface Exit {
   /** Miasteczko na końcu tej drogi i odległość do niego (m). */
   destination: string;
   distance: number;
+  /** Skąd zaczynamy na nowej drodze (m od jej początku). */
+  startS: number;
+  /** Ile metrów przed końcem bieżącej drogi trzeba skręcić (zjazd z autostrady), 0: na końcu. */
+  branch: number;
 }
 
 /** Punkt trasy przed autem: pozycja na pasie i kierunek jazdy. */
@@ -35,6 +39,35 @@ export interface RoutePoint {
 
 /** Ile próbek (5 m) od skrzyżowania mierzymy kierunek wlotu i wylotu. */
 const TANGENT_SAMPLES = 8;
+
+/** Próbka drogi najbliższa odległości s od jej początku. */
+function indexAt(e: RoadEdge, s: number): number {
+  let lo = 0;
+  let hi = e.count - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (e.ss[mid]! <= s) lo = mid;
+    else hi = mid;
+  }
+  return s - e.ss[lo]! < e.ss[hi]! - s ? lo : hi;
+}
+
+/** Oznaczenie wylotu na drogowskazie: zjazd, wjazd na autostradę (jej numer) albo numer drogi. */
+function exitLabel(world: World, e: RoadEdge): RoadLabel {
+  if (e.ramp) return e.ramp.exit ? { text: 'zjazd', kind: 'ramp' } : roadLabel(world.seed, e.ramp.highway);
+  return roadLabel(world.seed, e);
+}
+
+/** Miejscowość, do której prowadzi droga w danym kierunku (dla wjazdu: koniec autostrady). */
+function destinationOf(world: World, e: RoadEdge, dir: 1 | -1): string {
+  if (e.ramp && !e.ramp.exit) {
+    const h = e.ramp.highway;
+    const far = e.ramp.highwayDir === 1 ? h.b : h.a;
+    return world.settlements.townName(far.i, far.j);
+  }
+  const far = dir === 1 ? e.b : e.a;
+  return Number.isFinite(far.i) ? world.settlements.townName(far.i, far.j) : '';
+}
 
 function arrowFor(angle: number): string {
   const deg = (angle * 180) / Math.PI;
@@ -69,8 +102,8 @@ export class RouteTracker {
     return this.leg.dir === 1 ? this.leg.edge.b : this.leg.edge.a;
   }
 
-  update(world: World, x: number, z: number, yaw: number): void {
-    if (!this.leg || !this.project(x, z)) this.locate(world, x, z, yaw);
+  update(world: World, x: number, z: number, yaw: number, y?: number): void {
+    if (!this.leg || !this.project(x, z)) this.locate(world, x, z, yaw, y);
     const leg = this.leg;
     if (!leg) return;
 
@@ -85,48 +118,57 @@ export class RouteTracker {
     }
     this.remaining = leg.dir === 1 ? leg.edge.length - this.s : this.s;
 
-    // Minęliśmy skrzyżowanie: przechodzimy na wybrany wylot.
-    if (this.remaining < 2.5) {
-      const next = this.next(world);
-      if (next) {
-        this.leg = { ...next.leg };
-        this.k = next.leg.dir === 1 ? 0 : next.leg.edge.count - 1;
-        this.chosen = null;
-        if (!this.project(x, z)) this.locate(world, x, z, yaw);
-        if (this.leg) this.remaining = this.leg.dir === 1 ? this.leg.edge.length - this.s : this.s;
-      }
+    // Minęliśmy skrzyżowanie (albo miejsce, w którym zjazd odchodzi od autostrady):
+    // przechodzimy na wybrany wylot.
+    const next = this.next(world);
+    if (next && this.remaining < next.branch + 2.5) {
+      this.leg = { ...next.leg };
+      this.k = indexAt(next.leg.edge, next.startS);
+      this.chosen = null;
+      if (!this.project(x, z)) this.locate(world, x, z, yaw, y);
+      if (this.leg) this.remaining = this.leg.dir === 1 ? this.leg.edge.length - this.s : this.s;
     }
   }
 
-  /** Wyloty ze skrzyżowania przed autem, od lewej do prawej. */
+  /** Odległość do miejsca decyzji: skrzyżowania albo początku najwcześniejszego zjazdu. */
+  decision(world: World): number {
+    const exits = this.exits(world);
+    const branch = exits.reduce((m, x) => Math.max(m, x.branch), 0);
+    return Math.max(0, this.remaining - branch);
+  }
+
+  /** Wyloty ze skrzyżowania przed autem (i zjazdy przed nim), od lewej do prawej. */
   exits(world: World): Exit[] {
     const leg = this.leg;
-    const node = this.nodeAhead();
-    if (!leg || !node) return [];
+    if (!leg) return [];
     const e = leg.edge;
-    const n = e.count;
-    const m = Math.min(TANGENT_SAMPLES, n - 1);
-    const inYaw =
-      leg.dir === 1 ? yawOf(e.xs[n - 1]! - e.xs[n - 1 - m]!, e.zs[n - 1]! - e.zs[n - 1 - m]!) : yawOf(e.xs[0]! - e.xs[m]!, e.zs[0]! - e.zs[m]!);
+    // Kierunek wlotu: przy samym końcu drogi albo w miejscu, gdzie odchodzi zjazd.
+    const inYawAt = (before: number) => {
+      const s1 = leg.dir === 1 ? e.length - before : before;
+      const s0 = s1 - leg.dir * TANGENT_SAMPLES * 5;
+      const p0 = samplePoint(e, Math.max(0, Math.min(e.length, s0)));
+      const p1 = samplePoint(e, Math.max(0, Math.min(e.length, s1)));
+      return yawOf(p1.x - p0.x, p1.z - p0.z);
+    };
     const out: Exit[] = [];
-    const edges = world.roads.edgesOfNode(node.i, node.j);
-    for (const e2 of edges) {
-      if (e2.id === e.id && edges.length > 1) continue;
-      const fromA = e2.a.i === node.i && e2.a.j === node.j;
-      const n2 = e2.count;
-      const m2 = Math.min(TANGENT_SAMPLES, n2 - 1);
-      const outYaw = fromA
-        ? yawOf(e2.xs[m2]! - e2.xs[0]!, e2.zs[m2]! - e2.zs[0]!)
-        : yawOf(e2.xs[n2 - 1 - m2]! - e2.xs[n2 - 1]!, e2.zs[n2 - 1 - m2]! - e2.zs[n2 - 1]!);
-      const angle = wrapAngle(outYaw - inYaw);
-      const far = fromA ? e2.b : e2.a;
+    const conts = world.roads.next(e, leg.dir);
+    for (const c of conts) {
+      if (c.edge.id === e.id && conts.length > 1) continue;
+      // Zjazd, którego początek już minęliśmy, nie wchodzi w grę.
+      if (c.branch > 0 && this.remaining < c.branch - 5) continue;
+      const p0 = samplePoint(c.edge, c.startS);
+      const p1 = samplePoint(c.edge, Math.max(0, Math.min(c.edge.length, c.startS + c.dir * TANGENT_SAMPLES * 5)));
+      const angle = wrapAngle(yawOf(p1.x - p0.x, p1.z - p0.z) - inYawAt(c.branch));
+      const left = c.dir === 1 ? c.edge.length - c.startS : c.startS;
       out.push({
-        leg: { edge: e2, dir: fromA ? 1 : -1 },
+        leg: { edge: c.edge, dir: c.dir },
         angle,
         arrow: arrowFor(angle),
-        label: roadLabel(world.seed, e2),
-        destination: world.settlements.townName(far.i, far.j),
-        distance: this.remaining + e2.length,
+        label: exitLabel(world, c.edge),
+        destination: destinationOf(world, c.edge, c.dir),
+        distance: this.remaining - c.branch + left,
+        startS: c.startS,
+        branch: c.branch,
       });
     }
     return out.sort((a, b) => b.angle - a.angle);
@@ -168,13 +210,11 @@ export class RouteTracker {
     if (!leg) return null;
     let target: Leg = leg;
     let s = this.s + dist * leg.dir;
-    if (dist > this.remaining) {
-      const next = this.next(world);
-      if (next) {
-        target = next.leg;
-        const over = dist - this.remaining;
-        s = next.leg.dir === 1 ? over : next.leg.edge.length - over;
-      }
+    const next = this.next(world);
+    if (next && dist > this.remaining - next.branch) {
+      target = next.leg;
+      const over = dist - (this.remaining - next.branch);
+      s = next.startS + over * next.leg.dir;
     }
     const p = pointAt(target.edge, Math.max(0, Math.min(target.edge.length, s)));
     const tx = p.tx * target.dir;
@@ -212,7 +252,7 @@ export class RouteTracker {
   }
 
   /** Szuka najbliższej drogi sieci (do 40 m) i ustala kierunek jazdy z kursu auta. */
-  private locate(world: World, x: number, z: number, yaw: number): void {
+  private locate(world: World, x: number, z: number, yaw: number, y?: number): void {
     const I = Math.floor(x / REGION_SIZE);
     const J = Math.floor(z / REGION_SIZE);
     let best: RoadEdge | null = null;
@@ -223,7 +263,9 @@ export class RouteTracker {
       for (let k = 0; k < e.count; k++) {
         const dx = e.xs[k]! - x;
         const dz = e.zs[k]! - z;
-        const d = Math.sqrt(dx * dx + dz * dz);
+        // Na wiadukcie i pod nim liczy się też różnica wysokości.
+        const dy = y !== undefined && Number.isFinite(y) ? (e.ys[k]! - y) * 3 : 0;
+        const d = Math.sqrt(dx * dx + dz * dz + dy * dy);
         if (d < bestD) {
           bestD = d;
           best = e;

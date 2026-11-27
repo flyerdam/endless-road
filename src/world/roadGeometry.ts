@@ -1,4 +1,5 @@
 import { CHUNK_SIZE, REGION_SIZE } from './constants';
+import { emitJunctionSurface, junctionShape } from './junctionGeometry';
 import { MeshBuilder, type MeshData } from './meshBuilder';
 import { BARRIER_HALF, BARRIER_HEIGHT, ROAD_SURFACE_OFFSET } from './roadProfile';
 import { ROAD_SPECS, type RoadEdge, type RoadKind } from './roads';
@@ -9,11 +10,23 @@ const ASPHALT_HIGHWAY: Rgb = [74, 77, 82];
 const ASPHALT_NATIONAL: Rgb = [88, 90, 94];
 const ASPHALT_REGIONAL: Rgb = [94, 95, 97];
 const ASPHALT_LOCAL: Rgb = [100, 100, 101];
+const ASPHALT_RAMP: Rgb = [80, 83, 88];
 const SHOULDER: Rgb = [116, 116, 111];
 const LINE: Rgb = [234, 234, 226];
 const MEDIAN: Rgb = [111, 154, 69];
 const BARRIER: Rgb = [186, 183, 175];
 const EMBANKMENT: Rgb = [112, 104, 88];
+const CONCRETE: Rgb = [168, 166, 160];
+const CONCRETE_DARK: Rgb = [128, 127, 124];
+
+/** Grubość płyty mostu, wysokość barierek i rozstaw filarów (m). */
+const SLAB = 1.3;
+const PARAPET = 1.0;
+const PARAPET_HALF = 0.2;
+const PILLAR_SPACING = 25;
+const PILLAR_HALF = 0.6;
+/** Głębokość przyczółka (ściany na końcu płyty) poniżej jezdni. */
+const ABUTMENT = 11;
 
 /** Pas przekroju drogi: od–do (m od osi, dodatnie w prawo od kierunku a → b), kolor, opcjonalne przerywane linie. */
 interface Strip {
@@ -62,6 +75,15 @@ const REGIONAL_STRIPS: Strip[] = [
 
 const LOCAL_STRIPS: Strip[] = [{ from: -3, to: 3, color: ASPHALT_LOCAL }];
 
+/** Zjazd: jeden pas z liniami krawędziowymi. */
+const RAMP_STRIPS: Strip[] = [
+  { from: -3.5, to: -2.7, color: SHOULDER },
+  { from: -2.7, to: -2.55, color: LINE },
+  { from: -2.55, to: 2.55, color: ASPHALT_RAMP },
+  { from: 2.55, to: 2.7, color: LINE },
+  { from: 2.7, to: 3.5, color: SHOULDER },
+];
+
 const FAR_STRIPS: Record<RoadKind, Strip[]> = {
   highway: [
     { from: -11.5, to: -2, color: ASPHALT_HIGHWAY },
@@ -70,6 +92,7 @@ const FAR_STRIPS: Record<RoadKind, Strip[]> = {
   ],
   national: [{ from: -4.5, to: 4.5, color: ASPHALT_NATIONAL }],
   regional: [{ from: -3.75, to: 3.75, color: ASPHALT_REGIONAL }],
+  ramp: [{ from: -3.5, to: 3.5, color: ASPHALT_RAMP }],
   local: LOCAL_STRIPS,
 };
 
@@ -77,6 +100,7 @@ const NEAR_STRIPS: Record<RoadKind, Strip[]> = {
   highway: HIGHWAY_STRIPS,
   national: NATIONAL_STRIPS,
   regional: REGIONAL_STRIPS,
+  ramp: RAMP_STRIPS,
   local: LOCAL_STRIPS,
 };
 
@@ -94,16 +118,6 @@ const SAMPLE_STEP = [1, 2, 4];
  * ścianka wygląda wtedy jak bok nasypu, a zwykle chowa się w gruncie.
  */
 const SIDE_DEPTH = [3, 6, 20];
-const DISC_SEGMENTS = 20;
-
-// Okrąg jednostkowy dla placów skrzyżowań. To tylko geometria wizualna,
-// więc różnica na ostatnim bicie między przeglądarkami nic tu nie zmienia.
-const CIRCLE: [number, number][] = Array.from({ length: DISC_SEGMENTS }, (_, k) => {
-  const a = (k / DISC_SEGMENTS) * Math.PI * 2;
-  // eslint-disable-next-line no-restricted-properties
-  return [Math.cos(a), Math.sin(a)];
-});
-
 /**
  * Geometria dróg w chunku (cx, cz): jezdnie z oznakowaniem, bariery
  * w pasie rozdziału autostrad i place skrzyżowań. Odcinek jezdni należy do
@@ -126,8 +140,7 @@ export function buildRoadGeometry(world: World, cx: number, cz: number, lod: num
 
   for (const e of world.roadsAround(I, J)) {
     if (e.kind !== 'local') {
-      nodes.set(`${e.a.i},${e.a.j}`, e.a);
-      nodes.set(`${e.b.i},${e.b.j}`, e.b);
+      for (const n of [e.a, e.b]) if (Number.isFinite(n.i)) nodes.set(`${n.i},${n.j}`, n);
     }
 
     const spec = ROAD_SPECS[e.kind];
@@ -144,31 +157,40 @@ export function buildRoadGeometry(world: World, cx: number, cz: number, lod: num
       const mx = (e.xs[k]! + e.xs[k2]!) / 2;
       const mz = (e.zs[k]! + e.zs[k2]!) / 2;
       if (mx >= x0 && mx < x1 && mz >= z0 && mz < z1 && e.ss[k2]! > trimA && e.ss[k]! < trimB) {
-        emitSegment(mb, e, k, k2, strips, lod, yOff, depth, x0, z0);
+        const mid = (e.ss[k]! + e.ss[k2]!) / 2;
+        const deck = mid <= e.deckA || mid >= e.deckB;
+        emitSegment(mb, e, k, k2, strips, lod, yOff, depth, x0, z0, deck);
+        if (deck) emitDeck(mb, world, e, k, k2, strips, lod, yOff, x0, z0);
+        // Przyczółek: ściana pod końcem płyty, od strony nasypu.
+        if (deck) {
+          const isDeck = (s0: number, s1: number) => {
+            const m = (s0 + s1) / 2;
+            return m <= e.deckA || m >= e.deckB;
+          };
+          const kp = Math.max(0, k - step);
+          const kn = Math.min(e.count - 1, k2 + step);
+          if (k > 0 && !isDeck(e.ss[kp]!, e.ss[k]!)) emitAbutment(mb, e, k, strips, yOff, x0, z0);
+          if (k2 < e.count - 1 && !isDeck(e.ss[k2]!, e.ss[kn]!)) emitAbutment(mb, e, k2, strips, yOff, x0, z0);
+        }
       }
       k = k2;
     }
   }
 
-  // Place skrzyżowań leżące w tym chunku.
+  // Place skrzyżowań (na poziomie terenu) leżące w tym chunku.
   for (const node of nodes.values()) {
     if (node.x < x0 || node.x >= x1 || node.z < z0 || node.z >= z1) continue;
-    const r = roads.junctionRadius(node.i, node.j);
-    const hasHighway = roads.grid.links(node.i, node.j).some((l) => l.kind === 'highway');
-    mb.color(hasHighway ? ASPHALT_HIGHWAY : ASPHALT_NATIONAL);
-    const cxl = node.x - x0;
-    const czl = node.z - z0;
+    const shape = junctionShape(roads, node.i, node.j);
+    if (!shape) continue;
+    const hasHighway = shape.approaches.some((a) => a.kind === 'highway');
     const y = node.y + yOff + 0.02;
-    for (let s = 0; s < DISC_SEGMENTS; s++) {
-      const p = CIRCLE[s]!;
-      const q = CIRCLE[(s + 1) % DISC_SEGMENTS]!;
-      mb.triangleUp(cxl, y, czl, cxl + p[0] * r, y, czl + p[1] * r, cxl + q[0] * r, y, czl + q[1] * r);
-    }
+    emitJunctionSurface(mb, shape, hasHighway ? ASPHALT_HIGHWAY : ASPHALT_NATIONAL, y, x0, z0, lod === 0);
     mb.color(EMBANKMENT);
-    for (let s = 0; s < DISC_SEGMENTS; s++) {
-      const p = CIRCLE[s]!;
-      const q = CIRCLE[(s + 1) % DISC_SEGMENTS]!;
-      wall(mb, cxl + p[0] * r, y, czl + p[1] * r, cxl + q[0] * r, y, czl + q[1] * r, depth);
+    const o = shape.outline;
+    for (let q = 0; q < o.length; q++) {
+      const [ax, az] = o[q]!;
+      const [bx, bz] = o[(q + 1) % o.length]!;
+      wall(mb, ax - x0, y, az - z0, bx - x0, y, bz - z0, depth);
     }
   }
 
@@ -196,6 +218,7 @@ function emitSegment(
   depth: number,
   x0: number,
   z0: number,
+  deck = false,
 ) {
   const [n1x, n1z] = normalAt(e, k);
   const [n2x, n2z] = normalAt(e, k2);
@@ -218,9 +241,12 @@ function emitSegment(
     ]);
   }
 
-  mb.color(EMBANKMENT);
-  for (const o of [strips[0]!.from, strips[strips.length - 1]!.to]) {
-    wall(mb, ax + n1x * o, ay, az + n1z * o, bx + n2x * o, by, bz + n2z * o, depth);
+  // Na moście zamiast ścianek nasypu jest płyta (emitDeck).
+  if (!deck) {
+    mb.color(EMBANKMENT);
+    for (const o of [strips[0]!.from, strips[strips.length - 1]!.to]) {
+      wall(mb, ax + n1x * o, ay, az + n1z * o, bx + n2x * o, by, bz + n2z * o, depth);
+    }
   }
 
   if (e.kind === 'highway' && lod <= 1) {
@@ -243,6 +269,108 @@ function emitSegment(
       [bx - n2x * BARRIER_HALF, by + h, bz - n2z * BARRIER_HALF],
     ]);
   }
+}
+
+/**
+ * Płyta mostu między próbkami k i k2: boki i spód płyty, barierki na obu
+ * krawędziach i filary co PILLAR_SPACING metrów (nie na drodze pod spodem).
+ */
+function emitDeck(
+  mb: MeshBuilder,
+  world: World,
+  e: RoadEdge,
+  k: number,
+  k2: number,
+  strips: Strip[],
+  lod: number,
+  yOff: number,
+  x0: number,
+  z0: number,
+) {
+  const [n1x, n1z] = normalAt(e, k);
+  const [n2x, n2z] = normalAt(e, k2);
+  const ax = e.xs[k]! - x0;
+  const az = e.zs[k]! - z0;
+  const bx = e.xs[k2]! - x0;
+  const bz = e.zs[k2]! - z0;
+  const ay = e.ys[k]! + yOff;
+  const by = e.ys[k2]! + yOff;
+  const lo = strips[0]!.from;
+  const hi = strips[strips.length - 1]!.to;
+  const P = (x: number, nx: number, z: number, nz: number, o: number, y: number): [number, number, number] => [x + nx * o, y, z + nz * o];
+
+  // Boki i spód płyty.
+  mb.color(CONCRETE_DARK);
+  for (const o of [lo, hi]) {
+    mb.quad([P(ax, n1x, az, n1z, o, ay), P(bx, n2x, bz, n2z, o, by), P(bx, n2x, bz, n2z, o, by - SLAB), P(ax, n1x, az, n1z, o, ay - SLAB)]);
+  }
+  mb.quad([P(ax, n1x, az, n1z, lo, ay - SLAB), P(bx, n2x, bz, n2z, lo, by - SLAB), P(bx, n2x, bz, n2z, hi, by - SLAB), P(ax, n1x, az, n1z, hi, ay - SLAB)]);
+
+  // Barierki: ścianki po obu krawędziach.
+  mb.color(CONCRETE);
+  for (const edge of [lo + PARAPET_HALF, hi - PARAPET_HALF]) {
+    for (const o of [edge - PARAPET_HALF, edge + PARAPET_HALF]) {
+      mb.quad([P(ax, n1x, az, n1z, o, ay), P(bx, n2x, bz, n2z, o, by), P(bx, n2x, bz, n2z, o, by + PARAPET), P(ax, n1x, az, n1z, o, ay + PARAPET)]);
+    }
+    mb.quad([
+      P(ax, n1x, az, n1z, edge - PARAPET_HALF, ay + PARAPET),
+      P(bx, n2x, bz, n2z, edge - PARAPET_HALF, by + PARAPET),
+      P(bx, n2x, bz, n2z, edge + PARAPET_HALF, by + PARAPET),
+      P(ax, n1x, az, n1z, edge + PARAPET_HALF, ay + PARAPET),
+    ]);
+  }
+
+  // Filary pod płytą.
+  if (lod > 1 || Math.floor(e.ss[k]! / PILLAR_SPACING) === Math.floor(e.ss[k2]! / PILLAR_SPACING)) return;
+  const tx = e.xs[k2]! - e.xs[k]!;
+  const tz = e.zs[k2]! - e.zs[k]!;
+  const tl = Math.sqrt(tx * tx + tz * tz) || 1;
+  const ux = tx / tl;
+  const uz = tz / tl;
+  const offsets = hi - lo > 12 ? [lo * 0.55, hi * 0.55] : [(lo + hi) / 2];
+  for (const o of offsets) {
+    const wx = e.xs[k2]! + n2x * o;
+    const wz = e.zs[k2]! + n2z * o;
+    const ground = world.heightAt(wx, wz, lod);
+    const top = e.ys[k2]! + yOff - SLAB;
+    if (top - ground < 2) continue;
+    // Filar nie może stać na jezdni, która biegnie pod mostem.
+    const below = world.roadAt(wx, wz, ground);
+    if (below && below.inside > -1.5) continue;
+    const cx = wx - x0;
+    const cz = wz - z0;
+    mb.color(CONCRETE);
+    const c = (a: number, b: number, y: number): [number, number, number] => [cx + ux * a + n2x * b, y, cz + uz * a + n2z * b];
+    const h = PILLAR_HALF;
+    const corners: [number, number][] = [
+      [-h, -h],
+      [h, -h],
+      [h, h],
+      [-h, h],
+    ];
+    for (let q = 0; q < 4; q++) {
+      const [a1, b1] = corners[q]!;
+      const [a2, b2] = corners[(q + 1) % 4]!;
+      mb.quad([c(a1, b1, ground - 0.5), c(a2, b2, ground - 0.5), c(a2, b2, top), c(a1, b1, top)]);
+    }
+  }
+}
+
+/** Przyczółek: pionowa ściana w poprzek jezdni pod końcem płyty mostu. */
+function emitAbutment(mb: MeshBuilder, e: RoadEdge, k: number, strips: Strip[], yOff: number, x0: number, z0: number) {
+  const [nx, nz] = normalAt(e, k);
+  const x = e.xs[k]! - x0;
+  const z = e.zs[k]! - z0;
+  const y = e.ys[k]! + yOff;
+  const lo = strips[0]!.from - 0.5;
+  const hi = strips[strips.length - 1]!.to + 0.5;
+  mb.color(CONCRETE_DARK);
+  mb.quad([
+    [x + nx * lo, y - SLAB, z + nz * lo],
+    [x + nx * hi, y - SLAB, z + nz * hi],
+    [x + nx * hi, y - ABUTMENT, z + nz * hi],
+    [x + nx * lo, y - ABUTMENT, z + nz * lo],
+  ]);
 }
 
 /** Pionowa ścianka od odcinka p–q w dół o depth metrów. */

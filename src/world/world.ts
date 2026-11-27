@@ -25,8 +25,8 @@ export interface World {
   fieldForChunk(cx: number, cz: number): RoadField;
   /** Końcowa wysokość gruntu w punkcie świata (dla siatki danego LOD; 0 = to, po czym się jeździ). */
   heightAt(x: number, z: number, lod?: number): number;
-  /** Najbliższa droga w punkcie świata albo null (patrz RoadField.roadAt). */
-  roadAt(x: number, z: number): RoadHit | null;
+  /** Najbliższa droga w punkcie świata albo null (patrz RoadField.roadAt); y: wysokość pytającego (wybór poziomu). */
+  roadAt(x: number, z: number, y?: number): RoadHit | null;
   /** Budynki osady (cachowane). */
   buildingsOf(s: Settlement): Building[];
   /** Budynki, których obrys może leżeć w promieniu r od (x, z). */
@@ -65,8 +65,8 @@ export function createWorld(seed: number, fieldCacheSize = 32): World {
       const field = fieldForChunk(Math.floor(x / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE));
       return field.heightAt(x, z, terrain.heightAt(x, z), lod);
     },
-    roadAt(x, z) {
-      return fieldForChunk(Math.floor(x / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE)).roadAt(x, z);
+    roadAt(x, z, y) {
+      return fieldForChunk(Math.floor(x / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE)).roadAt(x, z, y);
     },
     buildingsOf(s) {
       return buildings.getOrCreate(s.id, () => settlementBuildings(world, s));

@@ -229,8 +229,9 @@ export function planStreets(o: StreetPlanOptions): StreetPlan {
   const us = axisLines(g.block * g.aspect, (p) => spacing(p) * g.aspect, reach);
   const vs = axisLines(g.block, spacing, reach);
   const index = new RoadIndex(o.roads, o.x - reach - 300, o.z - reach - 300, o.x + reach + 300, o.z + reach + 300);
-  const isHighway = (e: RoadEdge) => e.kind === 'highway';
-  const isArterial = (e: RoadEdge) => e.kind !== 'highway' && e.kind !== 'local';
+  // Zjazdy traktujemy jak autostradę: ulice ich nie dotykają.
+  const isHighway = (e: RoadEdge) => e.kind === 'highway' || e.kind === 'ramp';
+  const isArterial = (e: RoadEdge) => e.kind === 'national' || e.kind === 'regional';
   const HW = ROAD_SPECS.highway.halfWidth;
 
   // 1. Węzły siatki.
@@ -585,6 +586,8 @@ function buildStreet(id: string, vs: Vertex[], terrain: Terrain): RoadEdge | nul
     a,
     b,
     routes: [],
+    deckA: 0,
+    deckB: Infinity,
     // Jezdnię ulicy rysujemy od krawędzi drogi sieci, na której się zaczyna albo kończy.
     trimA: first.host || first.plaza ? first.hostHalf : 0,
     trimB: last.host || last.plaza ? length - last.hostHalf : length,

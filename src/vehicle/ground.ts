@@ -25,8 +25,9 @@ export interface Footprint {
 
 /** To, co pojazd wie o świecie: powierzchnia pod kołem i najbliższa droga. */
 export interface Ground {
-  sample(x: number, z: number): GroundSample;
-  road(x: number, z: number): RoadHit | null;
+  /** y: obecna wysokość pojazdu (wybór poziomu na wiaduktach). */
+  sample(x: number, z: number, y?: number): GroundSample;
+  road(x: number, z: number, y?: number): RoadHit | null;
   /** Budynki w pobliżu (kolizje); opcjonalne. */
   buildings?(x: number, z: number, r: number): Footprint[];
 }
@@ -44,14 +45,14 @@ export function worldGround(
   buildings: (x: number, z: number, r: number) => Footprint[] = (x, z, r) => world.buildingsNear(x, z, r),
 ): Ground {
   return {
-    sample(x, z) {
-      const hit = world.roadAt(x, z);
+    sample(x, z, y) {
+      const hit = world.roadAt(x, z, y);
       if (hit && hit.inside >= 0) return { y: hit.y + ROAD_SURFACE_OFFSET, surface: 'asphalt' };
       const h = meshHeightAt(world.heightAt, x, z);
       if (h < WATER_LEVEL - WADE_DEPTH) return { y: WATER_LEVEL - WADE_DEPTH, surface: 'water' };
       return { y: h, surface: 'grass' };
     },
-    road: (x, z) => world.roadAt(x, z),
+    road: (x, z, y) => world.roadAt(x, z, y),
     buildings,
   };
 }

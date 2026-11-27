@@ -1,5 +1,6 @@
 import { emitBuilding, emitLamp, settlementLamps } from './buildings';
 import { CHUNK_SIZE, REGION_SIZE } from './constants';
+import { emitJunctionFurniture, junctionShape } from './junctionGeometry';
 import { MeshBuilder, type MeshData } from './meshBuilder';
 import { chunkTrees, emitTree } from './vegetation';
 import type { World } from './world';
@@ -37,6 +38,22 @@ export function buildObjectGeometry(world: World, cx: number, cz: number, lod: n
     if (lod < 2) {
       for (const l of settlementLamps(world, s)) {
         if (l.x >= x0 && l.x < x1 && l.z >= z0 && l.z < z1) emitLamp(mb, l, x0, z0);
+      }
+    }
+  }
+
+  // Znaki i sygnalizacja przy skrzyżowaniach w tym chunku.
+  if (lod < 2) {
+    const seen = new Set<string>();
+    for (const e of world.roadsAround(I, J)) {
+      if (e.kind === 'local') continue;
+      for (const n of [e.a, e.b]) {
+        if (!Number.isFinite(n.i) || n.x < x0 || n.x >= x1 || n.z < z0 || n.z >= z1) continue;
+        const key = `${n.i},${n.j}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const shape = junctionShape(world.roads, n.i, n.j);
+        if (shape) emitJunctionFurniture(mb, shape, x0, z0);
       }
     }
   }

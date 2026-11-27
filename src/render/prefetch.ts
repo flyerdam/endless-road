@@ -1,4 +1,5 @@
 import { REGION_SIZE } from '../world/constants';
+import { junctionShape } from '../world/junctionGeometry';
 import type { World } from '../world/world';
 
 /** Jak daleko przed pojazdem przygotowujemy dane (m). */
@@ -44,7 +45,21 @@ export class Prefetcher {
     // 0. Sieć szkieletowa (trasy autostrad i dróg krajowych) w drobnych kawałkach.
     world.roads.grid.warmup(I, J, q);
     // 1. Drogi węzłów w oknie 5 × 5 (potrzebne dalej do wszystkiego).
-    for (let j = J - 2; j <= J + 2; j++) for (let i = I - 2; i <= I + 2; i++) q.push(() => void world.roads.edgesOfNode(i, j));
+    // Każda droga osobno (kształt jednej drogi to kilka–kilkanaście ms), od razu po połączeniach węzła.
+    for (let j = J - 2; j <= J + 2; j++) {
+      for (let i = I - 2; i <= I + 2; i++) {
+        q.push(() => {
+          for (const l of world.roads.grid.links(i, j)) this.queue.unshift(() => void world.roads.edge(i, j, l.i, l.j, l.kind, l.routes));
+        });
+      }
+    }
+    // Zjazdy i kształty skrzyżowań tych węzłów (osobno: każde to kilka ms).
+    for (let j = J - 2; j <= J + 2; j++) {
+      for (let i = I - 2; i <= I + 2; i++) {
+        q.push(() => void world.roads.rampsOf(i, j));
+        q.push(() => void junctionShape(world.roads, i, j));
+      }
+    }
     // 2. Miasteczka (ulice) w oknie 3 × 3 i nazwy dalszych (drogowskazy).
     for (let j = J - 1; j <= J + 1; j++) for (let i = I - 1; i <= I + 1; i++) q.push(() => void world.settlements.town(i, j));
     // 3. Wsie, zakłady i gospodarstwa przy drogach regionu, po jednej drodze na zadanie.

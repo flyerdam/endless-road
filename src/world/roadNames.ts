@@ -18,6 +18,7 @@ export function roadLabel(seed: number, e: RoadEdge): RoadLabel {
   const route = e.routes[0];
   if (e.kind === 'highway') return { text: `A${route !== undefined ? (hashN(s, 1, route) % 50) + 1 : 1}`, kind: e.kind };
   if (e.kind === 'national') return { text: `DK ${route !== undefined ? (hashN(s, 2, route) % 89) + 10 : 10}`, kind: e.kind };
+  if (e.kind === 'ramp') return { text: e.ramp?.exit ? 'zjazd' : 'wjazd', kind: e.kind };
   if (e.kind === 'regional') return { text: `DW ${(hashN(s, 3, e.a.i, e.a.j, e.b.i, e.b.j) % 800) + 100}`, kind: e.kind };
   return { text: '', kind: e.kind };
 }

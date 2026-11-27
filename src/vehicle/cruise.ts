@@ -5,7 +5,7 @@ import type { RouteTracker } from './route';
 import { forwardOf, wrapAngle, yawOf, type DriveInput, type Vehicle } from './vehicle';
 
 /** Ograniczenia prędkości (m/s): autostrada, krajowa, teren zabudowany. */
-export const SPEED_LIMITS = { highway: 140 / 3.6, national: 90 / 3.6, regional: 90 / 3.6, local: 50 / 3.6, builtUp: 50 / 3.6 };
+export const SPEED_LIMITS = { highway: 140 / 3.6, national: 90 / 3.6, regional: 90 / 3.6, ramp: 70 / 3.6, local: 50 / 3.6, builtUp: 50 / 3.6 };
 /** Komfortowe przyspieszenie boczne i opóźnienie w trybie cruise (m/s²). */
 const COMFORT_LATERAL = 2.6;
 const COMFORT_BRAKE = 1.8;

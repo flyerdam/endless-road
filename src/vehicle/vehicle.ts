@@ -103,6 +103,8 @@ export class Vehicle {
     this.touching = false;
     this.assistLane = null;
     this.lean = 0;
+    // Bez znanej wysokości: pierwsze osadzenie bierze najbliższą jezdnię w planie.
+    this.y = NaN;
     this.settle(ground);
     if (this.spec.trailer) {
       const { hitch, length } = this.spec.trailer;
@@ -242,9 +244,9 @@ export class Vehicle {
     const rx = -tf.z;
     const rz = tf.x;
     const half = this.spec.track / 2;
-    const hy = ground.sample(this.x - f.x * hitch, this.z - f.z * hitch).y;
-    const l = ground.sample(t.x - rx * half, t.z - rz * half).y;
-    const r = ground.sample(t.x + rx * half, t.z + rz * half).y;
+    const hy = ground.sample(this.x - f.x * hitch, this.z - f.z * hitch, this.y).y;
+    const l = ground.sample(t.x - rx * half, t.z - rz * half, t.y).y;
+    const r = ground.sample(t.x + rx * half, t.z + rz * half, t.y).y;
     const ay = (l + r) / 2;
     t.y = ay;
     t.pitch = Math.atan2(hy - ay, length);
@@ -258,7 +260,7 @@ export class Vehicle {
    */
   private pursuit(ground: Ground, v: number): number | null {
     const f = forwardOf(this.yaw);
-    const here = ground.road(this.x, this.z);
+    const here = ground.road(this.x, this.z, this.y);
     if (here && here.inside >= 0 && here.kind !== 'junction') {
       const s0 = Math.sign(here.tx * f.x + here.tz * f.z) || 1;
       if (Math.abs(here.tx * f.x + here.tz * f.z) > 0.85) {
@@ -272,7 +274,7 @@ export class Vehicle {
     const pz = this.z + f.z * look;
     let gx: number;
     let gz: number;
-    const ahead = ground.road(px, pz);
+    const ahead = ground.road(px, pz, this.y);
     const dot = ahead ? ahead.tx * f.x + ahead.tz * f.z : 0;
     if (ahead && ahead.kind !== 'junction' && Math.abs(dot) > 0.8) {
       const s = Math.sign(dot);
@@ -301,7 +303,21 @@ export class Vehicle {
 
   /** Bariera w pasie rozdziału autostrady: nie da się jej przejechać, można się o nią otrzeć. */
   private collideBarrier(ground: Ground, dt: number): void {
-    const hit = ground.road(this.x, this.z);
+    const hit = ground.road(this.x, this.z, this.y);
+    // Na moście bariery stoją po obu krawędziach jezdni: z płyty nie da się zjechać.
+    if (hit && hit.deck) {
+      const edge = hit.halfWidth - this.spec.halfWidth - 0.4;
+      if (Math.abs(hit.offset) > edge) {
+        const push = Math.sign(hit.offset) * edge - hit.offset;
+        this.x -= hit.tz * push;
+        this.z += hit.tx * push;
+        const f = forwardOf(this.yaw);
+        const s = Math.sign(hit.tx * f.x + hit.tz * f.z) || 1;
+        const diff = wrapAngle(yawOf(hit.tx * s, hit.tz * s) - this.yaw);
+        this.yaw = wrapAngle(this.yaw + diff * Math.min(1, dt * 10));
+        this.speed *= 1 - dt * 0.6;
+      }
+    }
     const limit = BARRIER_HALF + this.spec.halfWidth;
     if (!hit || hit.kind !== 'highway') {
       this.touching = false;
@@ -374,15 +390,17 @@ export class Vehicle {
     const hz = (f.z * wheelbase) / 2;
     const rx = (-f.z * track) / 2;
     const rz = (f.x * track) / 2;
-    const fl = ground.sample(this.x + hx - rx, this.z + hz - rz).y;
-    const fr = ground.sample(this.x + hx + rx, this.z + hz + rz).y;
-    const rl = ground.sample(this.x - hx - rx, this.z - hz - rz).y;
-    const rr = ground.sample(this.x - hx + rx, this.z - hz + rz).y;
+    // Wysokość z poprzedniego kroku wybiera poziom (most nad nami albo droga pod mostem się nie liczy).
+    const y0 = this.y;
+    const fl = ground.sample(this.x + hx - rx, this.z + hz - rz, y0).y;
+    const fr = ground.sample(this.x + hx + rx, this.z + hz + rz, y0).y;
+    const rl = ground.sample(this.x - hx - rx, this.z - hz - rz, y0).y;
+    const rr = ground.sample(this.x - hx + rx, this.z - hz + rz, y0).y;
     this.y = (fl + fr + rl + rr) / 4;
     this.pitch = Math.atan2((fl + fr - rl - rr) / 2, wheelbase);
     // Motocykl nie przechyla się z terenem (dwa koła w jednej linii); przechył to lean.
     this.roll = this.spec.wheels === 2 ? 0 : Math.atan2((fr + rr - fl - rl) / 2, track);
-    this.surface = ground.sample(this.x, this.z).surface;
+    this.surface = ground.sample(this.x, this.z, this.y).surface;
   }
 }
 
