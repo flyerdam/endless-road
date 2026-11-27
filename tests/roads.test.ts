@@ -4,6 +4,7 @@ import { CHUNK_SIZE, REGION_SIZE } from '../src/world/constants';
 import { MID, MIN_ROAD_Y } from '../src/world/regions';
 import { meshHeightAt } from '../src/world/chunkGeometry';
 import { buildRoadGeometry } from '../src/world/roadGeometry';
+import { MAX_ROUTE_DEVIATION } from '../src/world/edgeRouting';
 import { ROAD_SPECS, SAMPLE_SPACING, type RoadEdge } from '../src/world/roads';
 import { createWorld } from '../src/world/world';
 
@@ -193,8 +194,8 @@ describe('drogi', () => {
         expect(e.ss[k]! - e.ss[k - 1]!).toBeLessThan(SAMPLE_SPACING * 2);
         expect(e.ys[k]).toBeGreaterThanOrEqual(MIN_ROAD_Y);
       }
-      // Droga trzyma się cięciwy między węzłami.
-      const margin = 400;
+      // Droga trzyma się korytarza wokół cięciwy między węzłami.
+      const margin = MAX_ROUTE_DEVIATION;
       expect(e.minX).toBeGreaterThan(Math.min(e.a.x, e.b.x) - margin);
       expect(e.maxX).toBeLessThan(Math.max(e.a.x, e.b.x) + margin);
       expect(e.minZ).toBeGreaterThan(Math.min(e.a.z, e.b.z) - margin);
@@ -241,6 +242,91 @@ describe('drogi', () => {
     }
     const words = e1.flatMap((e) => [...e.xs, ...e.zs, ...e.ys].filter((_, i) => i % 17 === 0).map((v) => Math.round(v * 1000)));
     expect(hashN(0, ...words)).toMatchSnapshot();
+  });
+
+  describe('trasowanie w terenie', () => {
+    const all: RoadEdge[] = [];
+    for (let j = -4; j <= 4; j++) {
+      for (let i = -4; i <= 4; i++) {
+        for (const l of grid.links(i, j)) {
+          if (l.j < j || (l.j === j && l.i < i)) continue;
+          all.push(world.roads.edge(i, j, l.i, l.j, l.kind, l.routes));
+        }
+      }
+    }
+    const roughness = (e: RoadEdge) => {
+      let sum = 0;
+      let prev = world.terrain.heightAt(e.a.x, e.a.z);
+      for (let t = 1; t <= 40; t++) {
+        const h = world.terrain.heightAt(e.a.x + ((e.b.x - e.a.x) * t) / 40, e.a.z + ((e.b.z - e.a.z) * t) / 40);
+        sum += Math.abs(h - prev);
+        prev = h;
+      }
+      return sum / Math.hypot(e.b.x - e.a.x, e.b.z - e.a.z);
+    };
+    const sinuosity = (e: RoadEdge) => e.length / Math.hypot(e.b.x - e.a.x, e.b.z - e.a.z);
+
+    it('wytrasowane drogi nie przecinają się poza węzłami', () => {
+      const side = (ax: number, az: number, bx: number, bz: number, cx: number, cz: number) => (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+      let crossings = 0;
+      for (let a = 0; a < all.length; a++) {
+        for (let b = a + 1; b < all.length; b++) {
+          const A = all[a]!;
+          const B = all[b]!;
+          if (A.maxX < B.minX || B.maxX < A.minX || A.maxZ < B.minZ || B.maxZ < A.minZ) continue;
+          const shared = [A.a, A.b].some((n) => (n.i === B.a.i && n.j === B.a.j) || (n.i === B.b.i && n.j === B.b.j));
+          for (let p = 0; p + 4 < A.count; p += 4) {
+            // Wspólny węzeł: tam drogi się spotykają (plac skrzyżowania).
+            if (shared && (A.ss[p]! < 40 || A.ss[p]! > A.length - 40)) continue;
+            const [ax, az, bx, bz] = [A.xs[p]!, A.zs[p]!, A.xs[p + 4]!, A.zs[p + 4]!];
+            for (let q = 0; q + 4 < B.count; q += 4) {
+              const [cx, cz, dx, dz] = [B.xs[q]!, B.zs[q]!, B.xs[q + 4]!, B.zs[q + 4]!];
+              if (Math.max(ax, bx) < Math.min(cx, dx) || Math.max(cx, dx) < Math.min(ax, bx)) continue;
+              if (Math.max(az, bz) < Math.min(cz, dz) || Math.max(cz, dz) < Math.min(az, bz)) continue;
+              if (side(ax, az, bx, bz, cx, cz) * side(ax, az, bx, bz, dx, dz) < 0 && side(cx, cz, dx, dz, ax, az) * side(cx, cz, dx, dz, bx, bz) < 0) crossings++;
+            }
+          }
+        }
+      }
+      expect(crossings).toBe(0);
+    });
+
+    it('na trudnym terenie drogi kluczą, na płaskim są prawie proste', () => {
+      const local = all.filter((e) => e.kind !== 'highway').map((e) => ({ r: roughness(e), s: sinuosity(e) }));
+      local.sort((p, q) => p.r - q.r);
+      const third = Math.floor(local.length / 3);
+      const mean = (xs: { s: number }[]) => xs.reduce((sum, x) => sum + x.s, 0) / xs.length;
+      const flat = mean(local.slice(0, third));
+      const rough = mean(local.slice(-third));
+      expect(flat).toBeLessThan(1.06);
+      expect(rough).toBeGreaterThan(flat + 0.02);
+    });
+
+    it('drogi krajowe i wojewódzkie omijają wzniesienia zamiast je przekopywać', () => {
+      const depth: number[] = [];
+      for (const e of all) {
+        if (e.kind === 'highway') continue;
+        for (let k = 0; k < e.count; k += 6) depth.push(Math.abs(world.terrain.heightAt(e.xs[k]!, e.zs[k]!) - e.ys[k]!));
+      }
+      depth.sort((p, q) => p - q);
+      expect(depth[Math.floor(depth.length * 0.95)]).toBeLessThan(10);
+    });
+
+    it('autostrady między węzłami są prawie proste i mają łagodne łuki', () => {
+      for (const e of all) {
+        if (e.kind !== 'highway') continue;
+        expect(sinuosity(e)).toBeLessThan(1.06);
+        for (let k = 4; k + 4 < e.count; k += 4) {
+          if (e.ss[k]! < 300 || e.ss[k]! > e.length - 300) continue;
+          const [ax, az] = [e.xs[k]! - e.xs[k - 4]!, e.zs[k]! - e.zs[k - 4]!];
+          const [bx, bz] = [e.xs[k + 4]! - e.xs[k]!, e.zs[k + 4]! - e.zs[k]!];
+          const la = Math.hypot(ax, az);
+          const lb = Math.hypot(bx, bz);
+          const angle = Math.acos(Math.min(1, (ax * bx + az * bz) / (la * lb)));
+          if (angle > 1e-6) expect((la + lb) / 2 / angle, `${e.id} @${e.ss[k]!.toFixed(0)}`).toBeGreaterThan(250);
+        }
+      }
+    });
   });
 
   it('geometria jezdni powstaje tylko tam, gdzie są drogi', () => {

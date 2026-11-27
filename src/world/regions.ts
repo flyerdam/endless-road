@@ -48,6 +48,11 @@ const GG_MAX = 2.6 * REGION_SIZE;
 export const EDGE_REACH = 2;
 /** Okno (w komórkach siatki miast danej klasy), z którego bierzemy pary miast tras. */
 const ROUTE_WINDOW = 4;
+/**
+ * Kara (w metrach drogi) za skręt trasy w węźle: × (1 − cos kąta skrętu).
+ * Autostrada prawie nie skręca w węzłach; droga krajowa może, ale niechętnie.
+ */
+const TURN_COST = { highway: 6000, national: 900 } as const;
 /** Szerokość korytarza trasy: ułamek długości A–B, ale nie mniej niż minimum. */
 const CORRIDOR_FRACTION = 0.22;
 const CORRIDOR_MIN = 1.6 * REGION_SIZE;
@@ -480,7 +485,9 @@ export class RegionGrid {
       return dx * dx + dz * dz <= width * width;
     };
     const h = (n: RegionNode) => Math.sqrt(this.dist2(n, b));
-    const startK = key(ai, aj);
+    // Stan to (skąd, gdzie): kara za skręt w węźle zależy od poprzedniej krawędzi.
+    const turnCost = TURN_COST[kind];
+    const startK = `|${key(ai, aj)}`;
     const goalK = key(bi, bj);
     const g = new Map<string, number>([[startK, 0]]);
     const from = new Map<string, string>();
@@ -488,35 +495,57 @@ export class RegionGrid {
     const open = new Heap();
     open.push(h(a), startK);
     while (open.size > 0) {
-      const ck = open.pop();
-      if (closed.has(ck)) continue;
+      const sk = open.pop();
+      if (closed.has(sk)) continue;
+      const bar = sk.indexOf('|');
+      const ck = sk.slice(bar + 1);
       if (ck === goalK) {
         const path: [number, number][] = [];
-        for (let k: string | undefined = ck; k !== undefined; k = from.get(k)) {
-          const [x, y] = k.split(',');
+        for (let k: string | undefined = sk; k !== undefined; k = from.get(k)) {
+          const [x, y] = k.slice(k.indexOf('|') + 1).split(',');
           path.push([Number(x), Number(y)]);
         }
         return path.reverse();
       }
-      closed.add(ck);
+      closed.add(sk);
       const [cs, cz] = ck.split(',');
       const ci = Number(cs);
       const cj = Number(cz);
-      const gc = g.get(ck)!;
+      const c = this.node(ci, cj);
+      const pk = sk.slice(0, bar);
+      let px = 0;
+      let pz = 0;
+      let pl = 0;
+      if (pk) {
+        const [ps, pzs] = pk.split(',');
+        const p = this.node(Number(ps), Number(pzs));
+        px = c.x - p.x;
+        pz = c.z - p.z;
+        pl = Math.sqrt(px * px + pz * pz);
+      }
+      const gc = g.get(sk)!;
       for (const [ni, nj] of this.gabriel(ci, cj)) {
         const nk = key(ni, nj);
-        if (closed.has(nk)) continue;
+        if (nk === pk) continue;
         const n = this.node(ni, nj);
         if (!inCorridor(n)) continue;
+        const next = `${ck}|${nk}`;
+        if (closed.has(next)) continue;
         let cost = this.edgeCost(ci, cj, ni, nj);
         // Droga krajowa nie chce jechać autostradą: woli równoległe krawędzie.
         if (kind === 'national' && this.isHighwayEdge(ci, cj, ni, nj)) cost *= 3;
+        if (pl > 0) {
+          const qx = n.x - c.x;
+          const qz = n.z - c.z;
+          const cos = (px * qx + pz * qz) / (pl * Math.sqrt(qx * qx + qz * qz));
+          cost += turnCost * (1 - cos);
+        }
         const gn = gc + cost;
-        const old = g.get(nk);
-        if (old === undefined || gn < old || (gn === old && ck < from.get(nk)!)) {
-          g.set(nk, gn);
-          from.set(nk, ck);
-          open.push(gn + h(n), nk);
+        const old = g.get(next);
+        if (old === undefined || gn < old) {
+          g.set(next, gn);
+          from.set(next, sk);
+          open.push(gn + h(n), next);
         }
       }
     }

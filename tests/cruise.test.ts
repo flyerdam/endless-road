@@ -67,7 +67,8 @@ describe('tryb cruise', () => {
   it('jedzie sam przez 10 minut po skrzyżowaniach wybieranych strzałkami i nie zjeżdża z jezdni', () => {
     const r = cruiseRun('mazury', 10);
     expect(r.onAsphalt / r.steps).toBeGreaterThan(0.995);
-    expect(r.junctions).toBeGreaterThan(4);
+    // Odcinki autostrad między węzłami mają teraz po kilka km, więc skrzyżowań jest mniej niż w MVP.
+    expect(r.junctions).toBeGreaterThanOrEqual(3);
     expect(r.turns).toBeGreaterThan(0);
     expect(r.car.distance).toBeGreaterThan(8000);
     expect(r.maxStop).toBeLessThan(1);

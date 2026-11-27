@@ -1,19 +1,19 @@
 import { BoundedCache } from '../core/cache';
-import { hashN, subSeed, toUnitFloat } from '../core/hash';
-import { lerp } from '../core/math';
 import { REGION_SIZE } from './constants';
 import { EDGE_REACH, MIN_ROAD_Y, RegionGrid, segmentRectDist2, type LinkKind, type RegionNode } from './regions';
+import { MAX_ROUTE_DEVIATION, ROUTING, routeEdge, type Chord } from './edgeRouting';
 import { JUNCTION_TRIM } from './roadProfile';
-import { WATER_LEVEL, type Terrain } from './terrain';
+import type { Terrain } from './terrain';
 
 /**
  * Kształt dróg między węzłami regionów.
  *
- * Droga to krzywa Hermite'a przez punkty kontrolne odsunięte w bok od
- * prostej A–B. Każdy punkt wybieramy spośród kilku kandydatów tak, żeby
- * omijać strome zbocza i wodę. Wynik próbkujemy co SAMPLE_SPACING metrów,
- * a wysokość jezdni wygładzamy, żeby nie powtarzała każdego pagórka.
- * Używamy tylko +, −, ×, ÷ i sqrt, więc wynik jest identyczny w każdej przeglądarce.
+ * Przebieg w planie wyznacza trasowanie w korytarzu wokół prostej A–B
+ * (edgeRouting.ts): doliny zamiast wzgórz, łuki zależne od klasy drogi.
+ * Przez wybrane punkty prowadzimy krzywą Hermite'a, próbkujemy ją co
+ * SAMPLE_SPACING metrów, a wysokość jezdni wygładzamy i ograniczamy
+ * nachylenie (przekopy i nasypy). Używamy tylko +, −, ×, ÷ i sqrt, więc wynik
+ * jest identyczny w każdej przeglądarce.
  */
 
 export interface RoadSpec {
@@ -23,14 +23,6 @@ export interface RoadSpec {
   flatMargin: number;
   /** Szerokość skarpy, na której teren wraca do naturalnej wysokości (m). */
   embankment: number;
-  /** Odstęp punktów kontrolnych (m). */
-  ctrlSpacing: number;
-  /** Jak daleko droga może odejść od prostej (ułamek długości). */
-  wander: number;
-  /** Twardy limit odejścia od prostej (m). */
-  maxWander: number;
-  /** Maksymalna zmiana odejścia między sąsiednimi punktami kontrolnymi (m). */
-  maxStep: number;
   /** Promień wygładzania profilu wysokości (m). */
   smoothRadius: number;
   /** Maksymalne nachylenie jezdni (np. 0.06 = 6%). Teren zostaje przekopany albo nasypany. */
@@ -45,10 +37,6 @@ export const ROAD_SPECS: Record<RoadKind, RoadSpec> = {
     halfWidth: 11.5,
     flatMargin: 5,
     embankment: 35,
-    ctrlSpacing: 700,
-    wander: 0.035,
-    maxWander: 200,
-    maxStep: 90,
     smoothRadius: 250,
     maxGrade: 0.06,
   },
@@ -56,10 +44,6 @@ export const ROAD_SPECS: Record<RoadKind, RoadSpec> = {
     halfWidth: 4.5,
     flatMargin: 4,
     embankment: 20,
-    ctrlSpacing: 400,
-    wander: 0.05,
-    maxWander: 300,
-    maxStep: 110,
     smoothRadius: 100,
     maxGrade: 0.1,
   },
@@ -67,10 +51,6 @@ export const ROAD_SPECS: Record<RoadKind, RoadSpec> = {
     halfWidth: 3.75,
     flatMargin: 3,
     embankment: 16,
-    ctrlSpacing: 300,
-    wander: 0.06,
-    maxWander: 260,
-    maxStep: 90,
     smoothRadius: 70,
     maxGrade: 0.11,
   },
@@ -78,10 +58,6 @@ export const ROAD_SPECS: Record<RoadKind, RoadSpec> = {
     halfWidth: 3,
     flatMargin: 3,
     embankment: 14,
-    ctrlSpacing: 150,
-    wander: 0.12,
-    maxWander: 60,
-    maxStep: 40,
     smoothRadius: 40,
     maxGrade: 0.12,
   },
@@ -91,7 +67,7 @@ export const ROAD_SPECS: Record<RoadKind, RoadSpec> = {
  * Zapas wokół regionu przy wyborze dróg do edgesAround: największe odejście
  * od cięciwy plus pobocze, skarpa i rdzeń terenu (m).
  */
-const EDGE_MARGIN = 500;
+const EDGE_MARGIN = MAX_ROUTE_DEVIATION + 100;
 
 /** Odstęp próbek wzdłuż drogi (m). */
 export const SAMPLE_SPACING = 5;
@@ -135,13 +111,11 @@ function sqrtLen(x: number, z: number): number {
 
 export class RoadNetwork {
   readonly grid: RegionGrid;
-  private readonly seedEdge: number;
   private readonly edges = new BoundedCache<string, RoadEdge>(1024);
   private readonly windows = new BoundedCache<string, RoadEdge[]>(64);
 
   constructor(private readonly terrain: Terrain) {
     this.grid = new RegionGrid(terrain);
-    this.seedEdge = subSeed(terrain.seed, 'roads.edges');
   }
 
   /** Promień „placu” skrzyżowania w węźle: zależy od najszerszej drogi. */
@@ -202,7 +176,6 @@ export class RoadNetwork {
     const a = this.grid.node(i1, j1);
     const b = this.grid.node(i2, j2);
     const spec = ROAD_SPECS[kind];
-    const seed = hashN(this.seedEdge, i1, j1, i2, j2);
 
     // Autostrada biegnie przez węzeł bez załamania: styczna w węźle wskazuje
     // od poprzedniego do następnego węzła tej samej trasy.
@@ -221,10 +194,7 @@ export class RoadNetwork {
       }
     }
 
-    // Krawędzie wychodzące z węzła pod małym kątem mogłyby się przeciąć, gdyby
-    // za mocno odchodziły od cięciwy: odejście ograniczamy sinusem kąta.
-    const wander = Math.min(spec.wander, this.angleRoom(i1, j1, i2, j2) * 0.12, this.angleRoom(i2, j2, i1, j1) * 0.12);
-    const ctrl = this.controlPoints(a, b, { ...spec, wander }, seed);
+    const ctrl = routeEdge(this.terrain, a.x, a.z, b.x, b.z, spec.maxGrade, ROUTING[kind], this.chordsNear(i1, j1, i2, j2));
     const path = sampleHermite(ctrl, tA, tB);
     const n = path.xs.length;
 
@@ -280,65 +250,25 @@ export class RoadNetwork {
   }
 
   /**
-   * Sinus najmniejszego kąta (< 90°) między krawędzią (i, j)→(oi, oj)
-   * a pozostałymi drogami węzła (i, j); 1, gdy żadna nie jest bliżej niż 90°.
+   * Cięciwy wszystkich innych dróg sieci, które mogą przechodzić w pobliżu
+   * krawędzi (i1, j1)–(i2, j2): drogi węzłów w oknie wokół obu końców.
    */
-  private angleRoom(i: number, j: number, oi: number, oj: number): number {
-    const p = this.grid.node(i, j);
-    const o = this.grid.node(oi, oj);
-    const ux = o.x - p.x;
-    const uz = o.z - p.z;
-    const ul = sqrtLen(ux, uz);
-    let room = 1;
-    for (const l of this.grid.links(i, j)) {
-      if (l.i === oi && l.j === oj) continue;
-      const q = this.grid.node(l.i, l.j);
-      const vx = q.x - p.x;
-      const vz = q.z - p.z;
-      if (ux * vx + uz * vz <= 0) continue;
-      room = Math.min(room, Math.abs(ux * vz - uz * vx) / (ul * sqrtLen(vx, vz)));
-    }
-    return room;
-  }
-
-  /** Punkty kontrolne: od A do B, odsunięte w bok tam, gdzie teren jest łagodniejszy. */
-  private controlPoints(a: RegionNode, b: RegionNode, spec: RoadSpec, seed: number): [number, number][] {
-    const dx = b.x - a.x;
-    const dz = b.z - a.z;
-    const len = sqrtLen(dx, dz);
-    const nx = -dz / len;
-    const nz = dx / len;
-    const segments = Math.max(2, Math.round(len / spec.ctrlSpacing));
-    const pts: [number, number][] = [[a.x, a.z]];
-    let prevOff = 0;
-
-    for (let k = 1; k < segments; k++) {
-      const t = k / segments;
-      const taper = 4 * t * (1 - t);
-      const maxOff = Math.min(len * spec.wander, spec.maxWander) * taper;
-      const wanderTarget = (toUnitFloat(hashN(seed, k)) - 0.5) * 2 * maxOff;
-      const baseY = lerp(a.y, b.y, t);
-      const bx = a.x + dx * t;
-      const bz = a.z + dz * t;
-
-      let bestOff = 0;
-      let bestCost = Infinity;
-      for (let c = -3; c <= 3; c++) {
-        let off = wanderTarget + (c * maxOff) / 3;
-        off = Math.max(-maxOff, Math.min(maxOff, off));
-        off = Math.max(prevOff - spec.maxStep, Math.min(prevOff + spec.maxStep, off));
-        const h = this.terrain.heightAt(bx + nx * off, bz + nz * off);
-        const cost = Math.abs(h - baseY) + (h < WATER_LEVEL + 1 ? 40 : 0) + Math.abs(off - wanderTarget) * 0.01;
-        if (cost < bestCost) {
-          bestCost = cost;
-          bestOff = off;
+  private chordsNear(i1: number, j1: number, i2: number, j2: number): Chord[] {
+    const out: Chord[] = [];
+    const R = EDGE_REACH + 1;
+    for (let j = Math.min(j1, j2) - R; j <= Math.max(j1, j2) + R; j++) {
+      for (let i = Math.min(i1, i2) - R; i <= Math.max(i1, i2) + R; i++) {
+        const p = this.grid.node(i, j);
+        for (const l of this.grid.links(i, j)) {
+          // Każdą cięciwę raz (z mniejszego końca); pomijamy samą trasowaną krawędź.
+          if (l.j < j || (l.j === j && l.i < i)) continue;
+          if (i === i1 && j === j1 && l.i === i2 && l.j === j2) continue;
+          const q = this.grid.node(l.i, l.j);
+          out.push([p.x, p.z, q.x, q.z]);
         }
       }
-      pts.push([bx + nx * bestOff, bz + nz * bestOff]);
-      prevOff = bestOff;
     }
-    pts.push([b.x, b.z]);
-    return pts;
+    return out;
   }
 }
 

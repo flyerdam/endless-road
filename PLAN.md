@@ -403,7 +403,15 @@ Kolejność: 2.1 i 2.2 (widać od razu na mapie), 2.3, 2.4, 2.5, 2.6, potem 2.7.
 - Miasta są większe (duże miasto ma promień 1,1–1,6 km i dwa poziomy ulic) i mają strefy przemysłowe na wylotach. Wzdłuż autostrad nie ma zabudowy ani zjazdów.
 - Strona `/network.html` pokazuje sieć z góry (seed, x, z, km w adresie).
 - Koszt: pierwsze wyliczenie okolicy to ok. 0,35–0,45 s na wątek. W czasie jazdy trasy liczą się z wyprzedzeniem w małych kawałkach; symulacja przejazdu 40 km dała jedną klatkę 37 ms.
-- Tymczasowo, do kolejnych kroków: autostrady przecinają inne drogi w poziomie na placach skrzyżowań (2.6), ulice miast to wciąż „rybia ość” od dróg (2.4), a kształt dróg między węzłami jest jeszcze z MVP (2.3).
+- Tymczasowo, do kolejnych kroków: autostrady przecinają inne drogi w poziomie na placach skrzyżowań (2.6), a ulice miast to wciąż „rybia ość” od dróg (2.4).
+
+**Stan (27.11.2026): 2.3 gotowe (generator v3).**
+- Każda droga sieci jest trasowana w korytarzu wokół prostej między węzłami (`edgeRouting.ts`): stacje co 120–250 m, kilkanaście przesunięć w bok, programowanie dynamiczne drugiego rzędu. Koszt: długość, podjazdy (mocno powyżej limitu nachylenia klasy), woda, odejście i krzywizna. Korytarz rozszerza się od węzła kwadratowo, więc droga wychodzi z węzła prosto.
+- Wynik (3 seedy): przy drogach krajowych i wojewódzkich 95% punktów jezdni leży najwyżej 6–7 m od naturalnego terenu (wcześniej 13–31 m). Wojewódzkie wydłużają się średnio o 6% (najwięcej o 37%), krajowe o 3–4%, autostrady o mniej niż 1%. Między węzłami autostrady mają łuki o promieniu od ok. 300 m, w 95% ponad 1 km; krajowe od 70 m; wojewódzkie mają pojedyncze ciasne zakręty od ok. 25 m.
+- Trasy autostrad i dróg krajowych płacą za skręt w węźle (A\* ze stanem „skąd–dokąd”), więc autostrada przechodzi przez węzły prawie prosto.
+- Brak przecięć: punkt trasy musi być wyraźnie bliżej własnej cięciwy niż każdej innej; test sprawdza przecięcia gotowych krzywych.
+- Prawdziwych serpentyn (zawracanie o 180°) jeszcze nie ma: pod stromą górę droga idzie zakosami w poprzek korytarza, a resztę różnicy pokonuje przekopem.
+- Koszt: budowa drogi trwa ok. 3–4 ms; symulacja przejazdu 40 km dała 4 klatki powyżej 16 ms (najdłuższa 51 ms). Do poprawy przy okazji 2.8 (budowa kształtu dróg w mniejszych kawałkach albo w workerze).
 
 **Gotowe gdy:** co kilkadziesiąt km jest duże miasto z ulicami, osiedlami i strefą przemysłową. Drogi krajowe kluczą w górach. Na autostradzie nie ma żadnego skrzyżowania w poziomie. Każde skrzyżowanie drogi krajowej ma pełną geometrię.
 
