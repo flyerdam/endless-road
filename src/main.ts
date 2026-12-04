@@ -14,9 +14,10 @@ import { Prefetcher } from './render/prefetch';
 import { createScene } from './render/scene';
 import { ChunkStreamer } from './render/streaming';
 import { MotorcycleModel, TruckModel, type VehicleModel } from './render/vehicleModels';
+import { SkidMarks } from './render/skidMarks';
 import { TireEffects } from './render/tireEffects';
 import { ChunkWorkerPool } from './render/workerPool';
-import { isCurrentDiscovery, loadSave, writeSave, type Discovery, type Quality } from './save';
+import { forgetWorld, isCurrentDiscovery, loadSave, savedWorlds, writeSave, type Discovery, type Quality } from './save';
 import { JournalView } from './ui/journal';
 import { MapView } from './ui/mapView';
 import { Menu } from './ui/menu';
@@ -87,6 +88,8 @@ const directions = new DirectionSignLayer();
 scene.add(directions.group);
 const tireEffects = new TireEffects();
 scene.add(tireEffects.points);
+const skidMarks = new SkidMarks();
+scene.add(skidMarks.mesh);
 
 const fly = new FlyCamera(camera, canvas);
 fly.enabled = false;
@@ -177,6 +180,7 @@ function placeCar(pose: Pose) {
   setOrigin(origin.x + dx, origin.z + dz);
   car.place(pose.x, pose.z, pose.yaw, ground);
   tireEffects.clear();
+  skidMarks.clear();
   chase.reset();
   route.reset();
   cruise.active = false;
@@ -372,6 +376,19 @@ const menu = new Menu({
     syncMenu('Ruszaj');
     menu.say('Świat zaczęty od nowa: jesteś na starcie, dziennik jest pusty.');
   },
+  onForgetWorld: (seed) => {
+    forgetWorld(save, seed);
+    if (seed === seedText) {
+      // Bieżący świat: start jak po resecie, bo nie ma już czego wznawiać.
+      setSeed(seedText);
+      syncMenu('Ruszaj');
+      menu.say('Usunięto zapis bieżącego świata. Zaczynasz od nowa.');
+    } else {
+      syncMenu(lastContinueLabel);
+      menu.say(`Usunięto zapis świata „${seed}”.`);
+    }
+    persist();
+  },
 });
 
 /** Liczba z odmianą: 1 odkrycie, 2–4 odkrycia, 5 odkryć. */
@@ -381,15 +398,27 @@ function plural(n: number, one: string, few: string, many: string): string {
   return n === 1 ? one : d >= 2 && d <= 4 && (t < 12 || t > 14) ? few : many;
 }
 
+/** Ostatnia etykieta przycisku startu w menu (żeby odświeżenie listy jej nie zmieniało). */
+let lastContinueLabel = 'Ruszaj';
+
 /** Odświeża menu: seed, pojazd, ustawienia i krótka informacja o świecie. */
 function syncMenu(continueLabel: string) {
+  lastContinueLabel = continueLabel;
   const km = (save.distance[seedText] ?? 0) / 1000;
   const found = discoveries().length;
   const info =
     km < 0.05 && found === 0
       ? `Świat „${seedText}”: nowa podróż.`
       : `Świat „${seedText}”: przejechane ${km.toFixed(1)} km · ${found} ${plural(found, 'odkrycie', 'odkrycia', 'odkryć')}.`;
-  menu.sync({ seed: seedText, vehicle: VEHICLES.indexOf(car.spec), quality: save.quality, sound: !sound.muted, continueLabel, info });
+  menu.sync({
+    seed: seedText,
+    vehicle: VEHICLES.indexOf(car.spec),
+    quality: save.quality,
+    sound: !sound.muted,
+    continueLabel,
+    info,
+    worlds: savedWorlds(save),
+  });
 }
 
 function openMenu() {
@@ -473,6 +502,15 @@ function command(code: string) {
     case 'Digit4':
     case 'Digit5':
       if (mode === 'drive') switchVehicle(Number(code.slice(5)) - 1);
+      break;
+    case 'KeyX':
+      if (mode === 'drive') car.toggleManual();
+      break;
+    case 'KeyE':
+      if (mode === 'drive') car.shiftGear(1);
+      break;
+    case 'KeyQ':
+      if (mode === 'drive') car.shiftGear(-1);
       break;
     case 'KeyC':
       if (mode === 'drive') {
@@ -620,7 +658,10 @@ renderer.setAnimationLoop((now: number) => {
   {
     // Dym i kurz spod kół; rozmiar cząstek w metrach przeliczany na piksele.
     const scale = renderer.domElement.height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
-    tireEffects.update(paused ? 0 : dt, mode === 'drive' && !paused ? car : null, origin.x, origin.z, scale, 1 - 0.8 * atmosphere.light.night);
+    const light = 1 - 0.8 * atmosphere.light.night;
+    const driving = mode === 'drive' && !paused ? car : null;
+    tireEffects.update(paused ? 0 : dt, driving, origin.x, origin.z, scale, light);
+    skidMarks.update(driving, origin.x, origin.z, light);
   }
   if (mode === 'drive') {
     chase.update(paused ? 0.016 : dt, car, origin.x, origin.z, chaseFloor);
@@ -701,6 +742,7 @@ renderer.setAnimationLoop((now: number) => {
       info2.unshift(target < set - 2 ? `cruise ${set} (→ ${target})` : `cruise ${set}`);
     }
     if (currentPlace && currentPlace.kind !== 'farm') info2.unshift(currentPlace.name);
+    if (mode === 'drive') info2.push(`${car.manual ? 'ręczna' : 'automat'} ${car.speed < -0.5 ? 'R' : car.gear + 1} · ${Math.round(car.rpm / 100) * 100} obr/min`);
     if (car.speed < -0.5) info2.push('wsteczny');
     if (!car.laneAssist) info2.push('asystent pasa wył.');
     if (atmosphere.lights !== 'auto') info2.push(atmosphere.lights === 'on' ? 'światła wł.' : 'światła wył.');
@@ -741,6 +783,7 @@ if (import.meta.env.DEV) {
       atmosphere,
       car: () => car,
       tireEffects,
+      skidMarks,
       camera,
       origin,
       map,

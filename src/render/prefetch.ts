@@ -9,7 +9,7 @@ const FRAME_BUDGET = 3;
 
 /**
  * Wyprzedzające liczenie danych świata na wątku głównym: trasy sieci,
- * drogi węzłów i osady regionów, do których auto zaraz wjedzie. Bez tego pierwsze
+ * drogi węzłów, osady i trasy terenowe regionów, do których auto zaraz wjedzie. Bez tego pierwsze
  * zapytanie (HUD, drogowskazy, cruise) liczyłoby wszystko naraz i klatka
  * trwałaby kilkadziesiąt ms. Tu każde zadanie jest małe (jeden węzeł albo
  * jedna droga), a na klatkę wykonujemy ich tyle, ile mieści się w budżecie.
@@ -68,7 +68,9 @@ export class Prefetcher {
     q.push(() => {
       for (const e of world.roads.edgesAround(I, J)) this.queue.unshift(() => void world.settlements.onEdge(e));
     });
-    // 4. Na końcu złożenie okna (już tanie, bo części są w pamięci podręcznej).
+    // 4. Trasy terenowe: magistrale po jednej na zadanie, potem trasy regionów okna.
+    world.trails.warmup(I, J, q);
+    // 5. Na końcu złożenie okna (już tanie, bo części są w pamięci podręcznej).
     q.push(() => void world.settlements.around(I, J));
     q.push(() => void world.roadsAround(I, J));
     this.queue = q;

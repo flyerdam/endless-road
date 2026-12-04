@@ -1,15 +1,24 @@
 import * as THREE from 'three';
-import { SURFACES } from '../vehicle/specs';
+import { SURFACES, type SurfaceKind } from '../vehicle/specs';
 import { forwardOf, type Vehicle } from '../vehicle/vehicle';
 
 /**
  * Dym spod opon (poślizg, ręczny, buksowanie) i kurz spod kół na drodze
- * gruntowej i trawie. Miękkie, okrągłe cząstki (THREE.Points z własnym
+ * gruntowej i trawie. Każde koło emituje osobno, zależnie od własnego poślizgu,
+ * obciążenia i nawierzchni (Vehicle.wheelViews): dymi to koło, które buksuje,
+ * blokuje się albo ślizga bokiem. Miękkie, okrągłe cząstki (THREE.Points z własnym
  * shaderem: rozmiar w metrach, przezroczystość i kolor na cząstkę, mgła sceny).
  * To tylko efekt wizualny: losowość nie wpływa na świat.
  */
 
-const MAX = 700;
+const MAX = 2600;
+/** Najwięcej kół, które mogą emitować jednocześnie (wystarczy na każdy pojazd z gry). */
+const MAX_WHEELS = 8;
+/** Cząstek na sekundę z koła ślizgającego się z pełną siłą: dym na asfalcie, kurz na gruncie. */
+const SMOKE_RATE = 85;
+const SLIP_DUST_RATE = 70;
+/** Kurz z koła toczącego się po gruncie przy dużej prędkości (cząstek na sekundę). */
+const ROLL_DUST_RATE = 16;
 
 interface Kind {
   life: [number, number];
@@ -20,8 +29,8 @@ interface Kind {
   carry: number;
 }
 
-const SMOKE: Kind = { life: [1.1, 2], size: [0.7, 3.4], alpha: 0.28, rise: [0.4, 1], carry: 0.25 };
-const DUST: Kind = { life: [1, 2], size: [0.8, 3.6], alpha: 0.5, rise: [0.3, 0.9], carry: 0.1 };
+const SMOKE: Kind = { life: [1.3, 2.6], size: [0.9, 4.6], alpha: 0.36, rise: [0.5, 1.3], carry: 0.3 };
+const DUST: Kind = { life: [1, 2.2], size: [0.9, 4], alpha: 0.5, rise: [0.3, 0.9], carry: 0.1 };
 
 const SMOKE_TINT: [number, number, number] = [0.9, 0.9, 0.88];
 const DIRT_TINT: [number, number, number] = [0.66, 0.55, 0.4];
@@ -59,6 +68,10 @@ const fragmentShader = /* glsl */ `
   }
 `;
 
+function dustTint(surface: SurfaceKind): [number, number, number] {
+  return surface === 'grass' ? GRASS_TINT : DIRT_TINT;
+}
+
 export class TireEffects {
   readonly points: THREE.Points;
   private readonly geometry = new THREE.BufferGeometry();
@@ -80,8 +93,9 @@ export class TireEffects {
   private readonly alpha = new Float32Array(MAX);
   private readonly tint = new Float32Array(MAX * 3);
   private next = 0;
-  private smokeDebt = 0;
-  private dustDebt = 0;
+  /** Ułamek cząstki, którego koło jeszcze nie wyemitowało (osobno na każde koło). */
+  private readonly smokeDebt = new Float32Array(MAX_WHEELS);
+  private readonly dustDebt = new Float32Array(MAX_WHEELS);
 
   constructor() {
     this.geometry.setAttribute('position', new THREE.BufferAttribute(this.position, 3).setUsage(THREE.DynamicDrawUsage));
@@ -149,36 +163,37 @@ export class TireEffects {
   }
 
   private emit(dt: number, car: Vehicle): void {
-    const surf = SURFACES[car.surface];
-    const v = Math.abs(car.speed);
-    // Dym tylko na twardej nawierzchni; na gruncie poślizg wzbija kurz.
-    const smokeRate = car.surface === 'asphalt' ? car.skid * 40 : 0;
-    const dustRate = surf.dust * (Math.min(1, v / 16) * 40 + car.skid * 30) * (v > 2.5 || car.skid > 0.2 ? 1 : 0);
-    this.smokeDebt += smokeRate * dt;
-    this.dustDebt += dustRate * dt;
-    if (this.smokeDebt < 1 && this.dustDebt < 1) return;
     const f = forwardOf(car.yaw);
-    const rx = -f.z;
-    const rz = f.x;
-    const { wheelbase, track, wheels } = car.spec;
-    const back = wheelbase / 2;
-    const half = wheels === 2 ? 0 : track / 2;
-    // Prędkość pojazdu w świecie (z poślizgiem bocznym).
-    const wvx = f.x * car.speed + rx * car.side;
-    const wvz = f.z * car.speed + rz * car.side;
-    const tint = car.surface === 'grass' ? GRASS_TINT : DIRT_TINT;
-    let wheel = 0;
-    while (this.smokeDebt >= 1) {
-      this.smokeDebt -= 1;
-      const side = wheel++ % 2 === 0 ? 1 : -1;
-      this.spawn(SMOKE, SMOKE_TINT, car.x - f.x * back + rx * half * side, car.y + 0.35, car.z - f.z * back + rz * half * side, wvx, wvz, Math.max(0.4, car.skid));
-    }
-    while (this.dustDebt >= 1) {
-      this.dustDebt -= 1;
-      const side = wheel++ % 2 === 0 ? 1 : -1;
-      // Kurz głównie spod tylnych kół, część spod przednich.
-      const along = Math.random() < 0.7 ? -back : back;
-      this.spawn(DUST, tint, car.x + f.x * along + rx * half * side, car.y + 0.45, car.z + f.z * along + rz * half * side, wvx, wvz, 0.6 + 0.4 * Math.min(1, v / 20));
+    const speed = Math.abs(car.speed);
+    const views = car.wheelViews;
+    for (let i = 0; i < views.length && i < MAX_WHEELS; i++) {
+      const w = views[i]!;
+      if (!w.grounded) {
+        this.smokeDebt[i] = 0;
+        this.dustDebt[i] = 0;
+        continue;
+      }
+      const dust = SURFACES[w.surface].dust;
+      const slip = w.kind === 0 ? 0 : w.slip;
+      // Dym tylko na twardej nawierzchni; na gruncie poślizg wzbija kurz. Zablokowane koło dymi najgęściej.
+      if (w.surface === 'asphalt') this.smokeDebt[i]! += slip ** 1.2 * SMOKE_RATE * (w.kind === -1 ? 1.25 : 1) * dt;
+      else if (dust > 0 && (speed > 2.5 || slip > 0.2)) {
+        const rolling = Math.min(1, speed / 16) * ROLL_DUST_RATE;
+        this.dustDebt[i]! += dust * (rolling + slip * SLIP_DUST_RATE) * Math.min(1, w.load) * dt;
+      }
+      if (this.smokeDebt[i]! < 1 && this.dustDebt[i]! < 1) continue;
+      // Buksujące koło wyrzuca dym do tyłu; koło ślizgające się bokiem i blokujące niesie go razem z poślizgiem.
+      const kick = w.kind === 1 ? Math.min(5, Math.abs(w.rim - car.speed) * 0.12) : 0;
+      const vx = w.vx - f.x * kick;
+      const vz = w.vz - f.z * kick;
+      while (this.smokeDebt[i]! >= 1) {
+        this.smokeDebt[i]! -= 1;
+        this.spawn(SMOKE, SMOKE_TINT, w.x, w.y + 0.2, w.z, vx, vz, Math.max(0.4, slip));
+      }
+      while (this.dustDebt[i]! >= 1) {
+        this.dustDebt[i]! -= 1;
+        this.spawn(DUST, dustTint(w.surface), w.x, w.y + 0.3, w.z, vx, vz, 0.5 + 0.5 * Math.min(1, Math.max(slip, speed / 20)));
+      }
     }
   }
 

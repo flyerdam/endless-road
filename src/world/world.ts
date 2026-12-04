@@ -20,6 +20,8 @@ export interface World {
   readonly terrain: Terrain;
   readonly roads: RoadNetwork;
   readonly settlements: SettlementLayer;
+  /** Trasy terenowe (gruntowe drogi leśne i górskie). */
+  readonly trails: TrailLayer;
   /** Drogi sieci, ulice osad i trasy terenowe, które mogą przechodzić przez region (I, J). */
   roadsAround(I: number, J: number): RoadEdge[];
   /** Pole dróg dla chunku (cachowane). */
@@ -71,6 +73,7 @@ export function createWorld(seed: number, fieldCacheSize = 32): World {
     terrain,
     roads,
     settlements,
+    trails,
     roadsAround,
     fieldForChunk,
     heightAt(x, z, lod = 0) {

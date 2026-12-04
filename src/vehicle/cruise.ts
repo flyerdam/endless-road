@@ -72,7 +72,10 @@ export class Cruise {
     let target = this.speed;
     const here = route.leg?.edge;
     if (here) target = Math.min(target, SPEED_LIMITS[here.kind]);
-    let prevYaw = yawOf(f.x, f.z);
+    // Krzywiznę liczymy od stycznej drogi, nie od kursu auta: chwilowe znoszenie nie może być brane za zakręt,
+    // bo hamowanie w pochyleniu pogłębia znoszenie (motocykl wpadał tak w poślizg boczny).
+    const start = route.pointAhead(world, 0, cruiseLane);
+    let prevYaw = start ? yawOf(start.tx, start.tz) : yawOf(f.x, f.z);
     for (let d = 10; d <= 220; d += 10) {
       const p = route.pointAhead(world, d, cruiseLane);
       if (!p) break;
@@ -92,7 +95,8 @@ export class Cruise {
     const err = target - v;
     return {
       throttle: err > 0 ? Math.min(1, err * 0.35 + 0.08) : 0,
-      brake: err < -1.2 ? Math.min(1, -err * BRAKE_GAIN) : 0,
+      // Koło tarcia: im mocniejszy skręt, tym mniej przyczepności zostaje na hamowanie (motocykl przy skręcie i pełnym hamulcu traci tył).
+      brake: err < -1.2 ? Math.min(1, -err * BRAKE_GAIN) * (1 - 0.5 * Math.abs(steer)) : 0,
       steer,
       handbrake: false,
       analogSteer: true,

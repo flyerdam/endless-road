@@ -7,6 +7,7 @@ import {
   LOD_RESOLUTION,
   sampleChunkHeights,
 } from '../src/world/chunkGeometry';
+import { REGION_SIZE } from '../src/world/constants';
 import { createWorld } from '../src/world/world';
 
 const world = createWorld(seedFromString('mazury'));
@@ -56,6 +57,14 @@ describe('siatka chunku', () => {
   });
 
   it('wspólne węzły różnych LOD: z dala od dróg te same, przy drogach rzadszy LOD najwyżej niższy', () => {
+    // „Przy drodze” to zasięg rdzenia drogi na LOD 2 (RoadField: krawędź jezdni z poboczem plus
+    // przekątna oczka 16 m), czyli ok. 30 m od osi; próbki osi są co 5 m, stąd 35 m.
+    const nearRoad = (x: number, z: number) =>
+      world.roadAt(x, z) !== null ||
+      world.roadsAround(Math.floor(x / REGION_SIZE), Math.floor(z / REGION_SIZE)).some((e) => {
+        for (let k = 0; k < e.count; k++) if (Math.hypot(e.xs[k]! - x, e.zs[k]! - z) < 35) return true;
+        return false;
+      });
     for (const [cx, cz] of [
       [-5, 7],
       [3, -2],
@@ -68,8 +77,8 @@ describe('siatka chunku', () => {
           const z = cz * CHUNK_SIZE + j * 16;
           const c = coarse[j * 17 + i]!;
           const f = fine[j * 4 * 65 + i * 4]!;
-          if (world.roadAt(x, z) === null) expect(c).toBe(f);
-          else expect(c).toBeLessThanOrEqual(f);
+          if (nearRoad(x, z)) expect(c).toBeLessThanOrEqual(f);
+          else expect(c).toBe(f);
         }
       }
     }

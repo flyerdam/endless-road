@@ -1,6 +1,6 @@
 import { hashN, seedFromString } from '../core/hash';
 import { buildChunkGeometry } from './chunkGeometry';
-import { CHUNK_SIZE } from './constants';
+import { CHUNK_SIZE, REGION_SIZE } from './constants';
 import { buildObjectGeometry } from './objectGeometry';
 import { buildRoadGeometry } from './roadGeometry';
 import { createWorld } from './world';
@@ -11,7 +11,7 @@ export const FINGERPRINT_SEED = 'mazury';
  * Oczekiwany odcisk (hex) dla FINGERPRINT_SEED. Zmienia się tylko razem
  * z GENERATOR_VERSION, czyli przy świadomej zmianie generatora.
  */
-export const EXPECTED_FINGERPRINT = '9eddee61';
+export const EXPECTED_FINGERPRINT = 'e6f47970';
 const CHUNKS: readonly [number, number, number][] = [
   [0, 0, 0],
   [3, -2, 0],
@@ -62,6 +62,12 @@ export function worldFingerprint(seedText = FINGERPRINT_SEED): number {
   if (highway) {
     const k = Math.floor(highway.count / 2);
     chunks.push(chunkOf(highway.xs[k]!, highway.zs[k]!));
+  }
+  // Środek pierwszej trasy terenowej z okolicy węzła (0, 0): trasy też muszą wyjść wszędzie tak samo.
+  const trail = world.roadsAround(Math.floor(node0.x / REGION_SIZE), Math.floor(node0.z / REGION_SIZE)).find((e) => e.id.startsWith('trail:'));
+  if (trail) {
+    const k = Math.floor(trail.count / 2);
+    chunks.push(chunkOf(trail.xs[k]!, trail.zs[k]!));
   }
   for (const [cx, cz, lod] of chunks) {
     const t = buildChunkGeometry(world, cx, cz, lod);

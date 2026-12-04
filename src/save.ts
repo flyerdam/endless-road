@@ -99,6 +99,39 @@ export function loadSave(): LoadedSave {
   return migrateSave(raw);
 }
 
+/** Świat, dla którego zapisano jakiś postęp (dziennik albo kilometry). */
+export interface SavedWorld {
+  seed: string;
+  km: number;
+  discoveries: number;
+  /** Ile bajtów w localStorage zajmuje postęp tego świata (szacunek z JSON). */
+  bytes: number;
+}
+
+/**
+ * Wszystkie światy z zapisanym postępem (choć 1 m przejechany albo jedno odkrycie),
+ * od najdłużej jeżdżonego. Puste wpisy, np. po resecie, pomijamy.
+ */
+export function savedWorlds(data: SaveData): SavedWorld[] {
+  const seeds = new Set([...Object.keys(data.discoveries), ...Object.keys(data.distance)]);
+  const encoder = new TextEncoder();
+  return [...seeds]
+    .map((seed) => {
+      const discoveries = data.discoveries[seed] ?? [];
+      const km = (data.distance[seed] ?? 0) / 1000;
+      const bytes = encoder.encode(JSON.stringify({ [seed]: { discoveries, km } })).length;
+      return { seed, km, discoveries: discoveries.length, bytes };
+    })
+    .filter((w) => w.km > 0 || w.discoveries > 0)
+    .sort((a, b) => b.km - a.km || a.seed.localeCompare(b.seed));
+}
+
+/** Usuwa postęp jednego świata (dziennik i kilometry). Zmienia `data` w miejscu. */
+export function forgetWorld(data: SaveData, seed: string): void {
+  delete data.discoveries[seed];
+  delete data.distance[seed];
+}
+
 export function writeSave(data: SaveData): void {
   try {
     localStorage.setItem(KEY, JSON.stringify(data));

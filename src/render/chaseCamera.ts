@@ -124,8 +124,8 @@ export class ChaseCamera {
     const y = Math.max(this.y, floor);
 
     cam.position.set(wx - ox, y, wz - oz);
-    const f = car.forward();
-    this.v.set(car.x + f.x * 3 - ox, car.y + cfg.height * 0.9, car.z + f.z * 3 - oz);
+    // Kamera patrzy na środek pojazdu (nie na punkt przed maską), więc auto zostaje w centrum kadru także przy obrocie myszą.
+    this.v.set(car.x - ox, car.y + car.spec.height * 0.5, car.z - oz);
     cam.lookAt(this.v);
     this.snap = false;
   }

@@ -28,10 +28,10 @@ Gra działa pod adresem `http://localhost:5173`.
 
 - **W/S lub ↑/↓**: gaz i hamulec (po zatrzymaniu S cofa) · **A/D lub ←/→**: skręt · **spacja**: ręczny
 - **C**: tryb cruise. Auto jedzie samo prawym pasem i zwalnia przed zakrętami i w miejscowościach. **←/→** wybiera kierunek na najbliższym skrzyżowaniu, **↑/↓** zmienia prędkość.
-- **1/2/3**: auto, motocykl, tir · **V**: kamera z tyłu / z kabiny · **K**: asystent pasa · **R**: powrót na drogę
+- **1–5**: auto, motocykl, tir, terenówka, debug (1000 km/h; w menu na telefonie jako „Debug 1000 km/h”) · **X**: skrzynia ręczna, **E/Q**: bieg wyżej / niżej (domyślnie automat) · **V**: kamera z tyłu / z kabiny · **K**: asystent pasa · **R**: powrót na drogę
 - **M**: mapa (mała, pełnoekranowa; kółko myszy przybliża) · **J**: dziennik odkryć · **N**: skok na skrzyżowanie
 - **L**: światła · **T**: zatrzymanie pory dnia · **H**: +1 godzina · **U**: dźwięk
-- **Esc**: menu · **F3**: statystyki (FPS, chunki, draw calle) · **G**: lot swobodny · **4**: super auto 500 km/h (debug)
+- **Esc**: menu · **F3**: statystyki (FPS, chunki, draw calle) · **G**: lot swobodny
 
 Pad (Gamepad API): lewa gałka skręca, prawy spust to gaz, lewy hamulec, przycisk A to ręczny.
 

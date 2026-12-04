@@ -129,6 +129,24 @@ export class MapView {
       ctx.lineTo(toX(st.xs[st.count - 1]!), toY(st.zs[st.count - 1]!));
       ctx.stroke();
     }
+    // Trasy terenowe okolicznych regionów (te same, które i tak liczy streaming wokół auta).
+    // Magistrala przechodzi przez kilka regionów: rysujemy ją raz.
+    ctx.strokeStyle = '#a07a4e';
+    ctx.setLineDash([3, 3]);
+    const drawn = new Set<string>();
+    for (let j = J - 1; j <= J + 1; j++) {
+      for (let i = I - 1; i <= I + 1; i++) {
+        for (const t of world.trails.cell(i, j)) {
+          if (drawn.has(t.id)) continue;
+          drawn.add(t.id);
+          ctx.beginPath();
+          ctx.moveTo(toX(t.xs[0]!), toY(t.zs[0]!));
+          for (let k = 6; k < t.count; k += 6) ctx.lineTo(toX(t.xs[k]!), toY(t.zs[k]!));
+          ctx.lineTo(toX(t.xs[t.count - 1]!), toY(t.zs[t.count - 1]!));
+          ctx.stroke();
+        }
+      }
+    }
     ctx.setLineDash([]);
     ctx.textAlign = 'center';
     for (const st of near) {

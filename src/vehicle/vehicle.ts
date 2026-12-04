@@ -20,8 +20,9 @@ import {
   type V3,
   type YPR,
 } from './math3';
+import { Powertrain } from './engine';
 import { surfaceFor, type SurfaceKind, type SurfaceSpec, type VehicleSpec } from './specs';
-import { frictionEllipse, LATERAL, LONGITUDINAL, magic } from './tire';
+import { capForce, tireForce } from './tire';
 
 /** Sterowanie w jednej klatce. steer: −1 lewo … +1 prawo. */
 export interface DriveInput {
@@ -57,18 +58,53 @@ const HITCH_DAMPING_RATIO = 0.7;
 /** Sztywność odbojów: po przekroczeniu skoku ściskania zawieszenie twardnieje. */
 const BUMP_STOP_FACTOR = 4;
 /** ABS: poślizg, przy którym zmniejsza moment hamowania, i mnożnik tego momentu. */
+/** Kontrola trakcji: poślizg wzdłużny κ, powyżej którego zaczyna ciąć moment (tuż za szczytem krzywej opony). */
+const TC_KAPPA = 0.14;
+/** Czułość przyczepności na obciążenie: siła rośnie z obciążeniem wolniej niż liniowo (Fz^0,9), co stabilizuje pojazd przy przenoszeniu ciężaru. */
+const LOAD_EXPONENT = 0.9;
+/** Cel poślizgu kół napędowych w poślizgu bocznym (drift). */
+const TC_KAPPA_SLIDE = 0.35;
+/** Ogranicznik wheelie i stoppie: udział odciążonej osi w obciążeniu, przy którym napęd (hamulec przedni) maleje do zera, i szerokość pasma do pełnej mocy. */
+const LIFT_SHARE = 0.01;
+const LIFT_BAND = 0.1;
 const ABS_SLIP = -0.15;
 const ABS_FACTOR = 0.35;
 /** Odległość (m), na której liczymy nachylenie podłoża pod kołem. */
 const NORMAL_PROBE = 0.5;
-/** Najkrótszy czas między zmianami biegu (s). */
-const SHIFT_COOLDOWN = 0.6;
 /** Prędkość kątowa koła (rad/s), poniżej której hamulec przestaje być przełącznikiem i tłumi koło liniowo. */
 const BRAKE_SMOOTH = 0.3;
+/** Kontakt nadwozia z podłożem: ugięcie (m) pod ciężarem na punkt i tłumienie (ułamek krytycznego). */
+const HULL_SAG = 0.07;
+const HULL_DAMPING = 0.5;
+/** Największe uwzględniane zagłębienie punktu obrysu (m): teleport w głąb terenu nie wystrzeli auta. */
+const HULL_MAX_DEPTH = 0.4;
+/** Tarcie blachy o podłoże (mnożnik μ nawierzchni) i o ścianę. */
+const HULL_FRICTION = 0.65;
+const WALL_FRICTION = 0.25;
+const WALL_RESTITUTION = 0.12;
+/** Przechylenie (składowa pionowa osi „w górę” pojazdu) poniżej której koła tracą kontakt z podłożem i zostaje sama blacha. */
+const WHEELS_OFF = 0.12;
+const WHEELS_FULL = 0.45;
+/** Po tylu sekundach nieruchomego leżenia na boku lub dachu włącza się pomoc w stawianiu auta na koła. */
+const RIGHTING_DELAY = 1.8;
+/** Największa uwzględniana prędkość ściskania zawieszenia (m/s) i dodatkowy skok ponad odbój (m). */
+const MAX_WHEEL_SPEED = 15;
+const BUMP_OVERRUN = 0.06;
+
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+/** Prześwit karoserii nad podłożem w spoczynku (m): tyle, żeby pełne ugięcie zawieszenia jej nie dotknęło. */
+function hullClearance(cgHeight: number, travelDown: number): number {
+  return Math.max(0.12, cgHeight - travelDown - 0.1);
+}
 /** Kierowca motocykla: częstotliwość (rad/s) i tłumienie regulatora równowagi, największy przechył (rad). */
 const RIDER_FREQUENCY = 10;
 const RIDER_DAMPING = 0.8;
 const RIDER_MAX_LEAN = 0.75;
+/** Kierowca motocykla kontruje obroty wokół pionu (1/s): bez tego hamowanie w zakręcie odciąża tył i motocykl się wykręca. */
+const RIDER_YAW_DAMPING = 2.5;
 
 /** Kierunek „do przodu” dla kąta yaw (konwencja three.js: yaw 0 = −z, dodatni = w lewo). */
 export function forwardOf(yaw: number): { x: number; z: number } {
@@ -126,6 +162,11 @@ interface WheelDef {
   handbrake: boolean;
 }
 
+/** Obciążenie opony po uwzględnieniu czułości przyczepności: ref · (Fz/ref)^0,9, gdzie ref to obciążenie statyczne koła. */
+function tireLoad(load: number, ref: number): number {
+  return load > 0 ? ref * Math.pow(load / ref, LOAD_EXPONENT) : 0;
+}
+
 /** Koło z zawieszeniem: stałe (sprężyna, tłumik, skoki) i stan (prędkość kątowa, siły). */
 class Wheel {
   readonly k: number;
@@ -147,6 +188,8 @@ class Wheel {
   brakeTorque = 0;
   /** Moment ręcznego (N·m). Nie podlega ABS, więc może zablokować koło. */
   handTorque = 0;
+  /** Bezwładność silnika sprowadzona do tego koła, gdy sprzęgło jest zamknięte (kg·m²). */
+  reflected = 0;
   /** Długość zawieszenia w poprzednim kroku (do tłumienia). */
   ellPrev = 0;
   /** Nacisk na koło (N). 0: koło w powietrzu. */
@@ -157,6 +200,12 @@ class Wheel {
   kappa = 0;
   alpha = 0;
   usage = 0;
+  /** Punkt styku opony z podłożem we współrzędnych świata (ostatni krok z kontaktem). */
+  contact: V3 = ZERO;
+  /** Prędkość punktu styku w świecie (m/s). */
+  contactVelocity: V3 = ZERO;
+  /** Nacisk na kole w spoczynku (N): odniesienie do oceny, jak mocno koło jest obciążone. */
+  readonly restLoad: number;
 
   constructor(
     readonly def: WheelDef,
@@ -179,7 +228,41 @@ class Wheel {
     this.kBump = this.k * BUMP_STOP_FACTOR;
     this.radius = radius;
     this.inertia = driven ? 2.2 : 1.2;
+    this.restLoad = mass * GRAVITY;
   }
+
+  /** Bezwładność koła razem z odbitą bezwładnością silnika. */
+  get totalInertia(): number {
+    return this.inertia + this.reflected;
+  }
+}
+
+/** Stan koła dla reszty gry (dym, ślady opon, dźwięk). Obiekty są wspólne i nadpisywane co klatkę. */
+export interface WheelView {
+  /** Czy koło dotyka podłoża. */
+  grounded: boolean;
+  /** Punkt styku we współrzędnych świata. */
+  x: number;
+  y: number;
+  z: number;
+  /** Prędkość punktu styku (m/s). */
+  vx: number;
+  vz: number;
+  /** Nawierzchnia pod kołem. */
+  surface: SurfaceKind;
+  /** Obciążenie względem spoczynku (0 = w powietrzu, 1 = stoi, >1 = dociążone). */
+  load: number;
+  /** Poślizg wzdłużny κ i kąt znoszenia α (rad). */
+  kappa: number;
+  alpha: number;
+  /** Czy koło jest napędzane. */
+  driven: boolean;
+  /** Intensywność poślizgu 0…1: buksowanie, blokada albo znoszenie, przeskalowane obciążeniem koła. */
+  slip: number;
+  /** Rodzaj poślizgu dominujący na kole: −1 blokada, 0 brak, +1 buksowanie, 2 znoszenie boczne. */
+  kind: -1 | 0 | 1 | 2;
+  /** Prędkość obwodowa koła (m/s). */
+  rim: number;
 }
 
 /** Ciało sztywne: nadwozie albo naczepa. Stan we współrzędnych świata (m, m/s, rad/s). */
@@ -196,12 +279,20 @@ class Chassis {
   /** Moment bezwładności wokół osi pojazdu: x (pitch), y (yaw), z (roll). */
   readonly I: V3;
   readonly wheels: Wheel[];
+  /** Punkty obrysu karoserii w układzie pojazdu (od środka masy): kontakt z podłożem i przeszkodami. */
+  readonly hull: V3[];
+  /** Ile pierwszych punktów to dolne punkty obrysu (reszta to dach i pokrywy: sprawdzamy je tylko przy przechyle). */
+  readonly hullLow: number;
+  /** Stan kontaktu karoserii z podłożem, do dźwięku uderzeń i pomocy w stawianiu auta. */
+  hullContacts = 0;
 
   constructor(
     readonly mass: number,
     readonly cgHeight: number,
     size: { width: number; length: number; height: number },
     wheels: Wheel[],
+    clearance: number,
+    narrow = false,
   ) {
     const { width: w, length: l, height: h } = size;
     // Bryła prostopadłościenna: I = m·(a² + b²)/12 dla osi, które przecinają w środku.
@@ -210,6 +301,24 @@ class Chassis {
     const Iz = Math.max(1, (mass * (w * w + h * h)) / 12);
     this.I = { x: Math.max(1, Ix), y: Math.max(1, Iy), z: Iz };
     this.wheels = wheels;
+    // Obrys: progi i zderzaki (dolne punkty), krawędzie pokryw i dach. Dach jest węższy i krótszy od podłogi.
+    const hw = (narrow ? 0.6 : 1) * (w / 2);
+    const hl = l / 2;
+    const yb = -(cgHeight - clearance);
+    const yt = h - cgHeight;
+    const yd = yb + (yt - yb) * 0.45;
+    const low: V3[] = [];
+    const high: V3[] = [];
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        low.push({ x: sx * hw, y: yb, z: sz * hl * 0.62 });
+        low.push({ x: sx * hw, y: yb + 0.2, z: sz * hl });
+        high.push({ x: sx * hw * 0.98, y: yd, z: sz * hl * 0.98 });
+        high.push({ x: sx * hw * 0.8, y: yt, z: sz * hl * 0.45 });
+      }
+    }
+    this.hull = [...low, ...high];
+    this.hullLow = low.length;
   }
 
   /** Prędkość punktu ciała położonego r (świat) od środka masy. */
@@ -262,12 +371,17 @@ export class Vehicle {
   wheelAngle = 0;
   /** Przechył motocykla (rad, dodatni = prawa strona w górę); dla aut 0. */
   lean = 0;
-  /** Bieg (0 = pierwszy) i obroty silnika (obr/min). */
-  gear = 0;
-  rpm = 0;
   /** Naczepa tira: punkt osi i kierunek; null dla pojazdów bez naczepy. */
   trailer: TrailerView | null = null;
+  /** Stan kół (tylko ciągnik/pojazd): dla dymu, śladów opon i dźwięku. */
+  readonly wheelViews: WheelView[] = [];
+  /** Pojazd leży na boku albo dachu (nadwozie przechylone ponad ~70°). */
+  overturned = false;
+  /** Siła ostatniego uderzenia karoserii o podłoże lub przeszkodę (m/s zmiany prędkości), do dźwięku i efektów. */
+  impact = 0;
 
+  /** Silnik, sprzęgło i skrzynia biegów. */
+  readonly powertrain: Powertrain;
   private readonly body: Chassis;
   private readonly tow: Chassis | null;
   private readonly hitchZ: number;
@@ -278,11 +392,25 @@ export class Vehicle {
   private barrierSide = 0;
   /** Dodatkowy obrót od asystenta pasa (rad/s), liczony raz na klatkę. */
   private assistRate = 0;
-  private shiftCooldown = 0;
   private lastVelocity: V3 = ZERO;
+  /** Jak długo pojazd leży nieruchomo przechylony (s); po RIGHTING_DELAY włącza się pomoc w stawianiu. */
+  private fallenFor = 0;
+  private righting = false;
+  /** Kontrola trakcji: 0 = jedzie prosto, 1 = poślizg boczny albo ręczny (wyższy dozwolony poślizg kół). */
+  private tcFactor = 0;
+  /** Kontrola trakcji: ułamek przyczepności, jaki wolno wykorzystać napędem (sprzężenie od poślizgu kół). */
+  private tcScale = 1;
 
   constructor(readonly spec: VehicleSpec) {
-    this.body = new Chassis(spec.mass, spec.cgHeight, { width: spec.halfWidth * 2, length: spec.halfLength * 2, height: spec.height }, this.wheelsFor(spec));
+    this.powertrain = new Powertrain(spec.engine);
+    this.body = new Chassis(
+      spec.mass,
+      spec.cgHeight,
+      { width: spec.halfWidth * 2, length: spec.halfLength * 2, height: spec.height },
+      this.wheelsFor(spec),
+      hullClearance(spec.cgHeight, spec.suspension.travelDown),
+      spec.wheels === 2,
+    );
     const t = spec.trailer;
     // Naczepa: sworzeń (kingpin) jest przed środkiem masy o 0,45 długości, oś grupy o resztę.
     this.trailerKingpin = t ? 0.45 * t.length : 0;
@@ -290,11 +418,27 @@ export class Vehicle {
     this.hitchZ = t ? t.hitch : 0;
     if (t) {
       const size = { width: spec.halfWidth * 2, length: t.length + 1, height: spec.height + 0.6 };
-      this.tow = new Chassis(t.mass, t.cgHeight, size, this.trailerWheels(spec));
+      this.tow = new Chassis(t.mass, t.cgHeight, size, this.trailerWheels(spec), hullClearance(t.cgHeight, spec.suspension.travelDown));
     } else {
       this.tow = null;
     }
+    for (const w of this.body.wheels) {
+      this.wheelViews.push({ grounded: false, x: 0, y: 0, z: 0, vx: 0, vz: 0, surface: 'asphalt', load: 0, kappa: 0, alpha: 0, driven: w.def.driven, slip: 0, kind: 0, rim: 0 });
+    }
   }
+
+  /** Bieg (0 = pierwszy) i obroty silnika (obr/min). */
+  get gear(): number {
+    return this.powertrain.gear;
+  }
+  set gear(g: number) {
+    this.powertrain.gear = Math.max(0, Math.min(this.spec.engine.gears.length - 1, Math.round(g)));
+  }
+  get rpm(): number {
+    return this.powertrain.rpm;
+  }
+  /** Czy włączony jest bieg wsteczny (hamowanie w miejscu cofa pojazd). */
+  reversing = false;
 
   /** Położenie (m) i wysokość względem jezdni (dla kamery i modelu). */
   get x(): number {
@@ -367,6 +511,12 @@ export class Vehicle {
     this.skid = 0;
     this.longAccel = 0;
     this.latAccel = 0;
+    this.overturned = false;
+    this.righting = false;
+    this.fallenFor = 0;
+    this.impact = 0;
+    this.reversing = false;
+    this.powertrain.reset();
     this.lastVelocity = this.body.vel;
     this.refreshOutputs();
   }
@@ -378,11 +528,96 @@ export class Vehicle {
     this.assistRate = this.laneAssistRate(input, ground);
     this.refreshNormals(ground);
     this.updatePowertrain(dt, input);
+    this.updateFallen(dt);
+    this.impact = 0;
     const n = Math.min(MAX_SUBSTEPS, Math.max(1, Math.ceil(dt / SUBSTEP)));
     const h = dt / n;
     for (let i = 0; i < n; i++) this.step(h, ground);
     this.refreshOutputs(dt);
     this.lastVelocity = this.body.vel;
+  }
+
+  /** Ręczna zmiana biegu (±1). Włącza skrzynię ręczną. */
+  shiftGear(delta: number): void {
+    this.powertrain.shift(delta);
+  }
+
+  /** Przełącza skrzynię automatyczną i ręczną. */
+  toggleManual(): void {
+    this.powertrain.toggleManual();
+  }
+
+  get manual(): boolean {
+    return this.powertrain.manual;
+  }
+
+  /** Najmniejszy z limitów momentu napędowego na kołach (kontrola trakcji, ogranicznik wheelie) albo undefined. */
+  private torqueLimit(dt: number, input: DriveInput, driven: Wheel[]): number | undefined {
+    const traction = this.tractionLimit(dt, input, driven);
+    const wheelie = this.wheelieLimit(driven);
+    if (traction === undefined) return wheelie;
+    return wheelie === undefined ? traction : Math.min(traction, wheelie);
+  }
+
+  /**
+   * Ogranicznik wheelie: gdy przód traci nacisk (mały udział przednich kół w całym obciążeniu),
+   * moment napędowy maleje do zera. Pierwszy bieg motocykla bez tego stawia go dęba na całym rozpędzie.
+   */
+  private wheelieLimit(driven: Wheel[]): number | undefined {
+    const share = this.liftShare('front');
+    if (share === null || share >= LIFT_SHARE + LIFT_BAND) return undefined;
+    let capacity = 0;
+    for (const w of driven) capacity += surfaceFor(this.spec, w.surface).mu * this.spec.grip * w.load * w.radius;
+    return capacity * Math.max(0, (share - LIFT_SHARE) / LIFT_BAND);
+  }
+
+  /** Udział przednich albo tylnych kół w obciążeniu pojazdu (null, gdy pojazd prawie nie dotyka podłoża). */
+  private liftShare(axle: 'front' | 'rear'): number | null {
+    let part = 0;
+    let total = 0;
+    for (const w of this.body.wheels) {
+      total += w.load;
+      if (w.def.steer === (axle === 'front')) part += w.load;
+    }
+    return total < 0.3 * this.spec.mass * GRAVITY ? null : part / total;
+  }
+
+  /**
+   * Kontrola trakcji (tylko pojazdy z tractionControl): moment napędowy na kołach nie przekracza tego,
+   * co opony mogą przenieść, więc moc idzie na drogę zamiast w dym. Limit jest korygowany sprzężeniem:
+   * gdy koło buksuje poza cel (κ), limit szybko maleje; gdy chwyta, powoli rośnie. W poślizgu bocznym
+   * (drift) i z ręcznym cel rośnie do TC_KAPPA_SLIDE: moc nadal kręci kołami i podtrzymuje poślizg,
+   * ale nie wykręca tyłu (przy kilku megawatach pełne buksowanie kończyłoby się bączkiem).
+   * Zwraca limit momentu (N·m) albo undefined, gdy kontrola nie działa.
+   */
+  private tractionLimit(dt: number, input: DriveInput, driven: Wheel[]): number | undefined {
+    if (!this.spec.tractionControl) return undefined;
+    const slide = Math.abs(this.side) / Math.max(3, Math.abs(this.speed));
+    // 0 = jedzie prosto, 1 = w poślizgu; płynne przejście 8°…18°.
+    const target = input.handbrake ? 1 : Math.max(0, Math.min(1, (slide - 0.14) / 0.18));
+    this.tcFactor += (target - this.tcFactor) * Math.min(1, dt * 10);
+    let limit = 0;
+    let kappa = 0;
+    for (const w of driven) {
+      limit += surfaceFor(this.spec, w.surface).mu * this.spec.grip * w.load * w.radius;
+      kappa = Math.max(kappa, Math.abs(w.kappa));
+    }
+    const aim = TC_KAPPA + (TC_KAPPA_SLIDE - TC_KAPPA) * this.tcFactor;
+    // Poniżej celu limit odzyskuje 1,5/s; powyżej spada tym szybciej, im większy poślizg.
+    const rate = kappa > aim ? -(kappa - aim) * 80 : 1.5;
+    this.tcScale = Math.max(0.05, Math.min(1, this.tcScale + rate * dt));
+    return limit * this.tcScale;
+  }
+
+  /** Pomoc w stawianiu: pojazd leży (na boku lub dachu) i się prawie nie rusza, więc po chwili sam wraca na koła. */
+  private updateFallen(dt: number): void {
+    const u = rotate(this.body.q, UP);
+    const v = this.body.vel;
+    const slow = v.x * v.x + v.y * v.y + v.z * v.z < 9;
+    this.overturned = u.y < 0.3;
+    if (this.overturned && slow) this.fallenFor += dt;
+    else if (u.y > 0.75) this.fallenFor = 0;
+    this.righting = this.fallenFor > RIGHTING_DELAY && u.y < 0.85;
   }
 
   // --- Budowa ---
@@ -551,53 +786,46 @@ export class Vehicle {
   /** Silnik, skrzynia i hamulce: momenty na koła na ten krok. */
   private updatePowertrain(dt: number, input: DriveInput): void {
     const spec = this.spec;
-    const eng = spec.engine;
-    this.shiftCooldown = Math.max(0, this.shiftCooldown - dt);
     const v = this.speed;
     const driven = this.body.wheels.filter((w) => w.def.driven);
     const wAvg = driven.length ? driven.reduce((s, w) => s + w.omega, 0) / driven.length : 0;
     // Hamowanie przy zatrzymaniu i S = cofanie (jak w starym modelu).
     const reversing = input.brake > 0 && input.throttle === 0 && v < 0.5;
-
-    if (!reversing && this.shiftCooldown === 0) {
-      const top = eng.gears.length - 1;
-      if (this.rpm > eng.redlineRpm * 0.93 && this.gear < top && input.throttle > 0.05) {
-        this.gear++;
-        this.shiftCooldown = SHIFT_COOLDOWN;
-      } else if (this.gear > 0 && this.rpm < eng.idleRpm * 1.9 && v > -0.5) {
-        this.gear--;
-        this.shiftCooldown = SHIFT_COOLDOWN;
-      }
-    }
-    const ratio = reversing ? eng.reverse : (eng.gears[this.gear] ?? eng.gears[0]!);
-    const dir = reversing ? -1 : 1;
-    this.rpm = Math.max(eng.idleRpm, Math.min(eng.redlineRpm * 1.05, (Math.abs(wAvg) * ratio * 60) / (2 * Math.PI)));
+    this.reversing = reversing;
 
     const throttle = reversing ? Math.min(1, input.brake * 0.6) : input.throttle;
     // Ogranicznik prędkości: powyżej limitu moment maleje do zera w ciągu 0,4 m/s.
     const limit = reversing ? spec.maxReverse : spec.maxSpeed;
     const over = Math.abs(v) - limit;
     const limiter = over > 0 ? Math.max(0, 1 - over / 0.4) : 1;
-    const curve = Math.max(0.3, 1 - 0.6 * Math.pow((this.rpm - eng.peakRpm) / eng.peakRpm, 2));
-    const torque = this.rpm < eng.redlineRpm ? eng.peakTorque * curve * throttle * limiter : 0;
-    let wheelTorque = torque * ratio * eng.efficiency * dir;
-    // Hamowanie silnikiem, gdy gaz puszczony i pojazd jedzie do przodu.
-    if (!reversing && input.throttle === 0 && v > 0.5) {
-      wheelTorque -= 0.03 * eng.peakTorque * (this.rpm / eng.redlineRpm) * ratio * eng.efficiency;
+    // Hamowanie silnikiem, obroty, zmiany biegów i poślizg sprzęgła liczy napęd (engine.ts).
+    const out = this.powertrain.update(dt, {
+      throttle: throttle * limiter,
+      wheelOmega: wAvg,
+      reverse: reversing,
+      groundOmega: v / spec.wheelRadius,
+      brake: reversing ? 0 : input.brake,
+      maxWheelTorque: this.torqueLimit(dt, input, driven),
+    });
+    for (const w of this.body.wheels) {
+      const share = w.def.driven && driven.length ? 1 / driven.length : 0;
+      w.driveTorque = out.wheelTorque * share;
+      w.reflected = out.reflectedInertia * share;
     }
-    for (const w of this.body.wheels) w.driveTorque = w.def.driven && driven.length ? wheelTorque / driven.length : 0;
     for (const w of this.tow?.wheels ?? []) w.driveTorque = 0;
 
     // Hamulce: pedał rozdziela moment po kołach, ręczny blokuje tylne koła.
     const brake = reversing ? 0 : Math.max(input.brake, v < -0.5 ? input.throttle : 0);
+    // Ogranicznik stoppie (tylko jednoślady): gdy tył traci nacisk, hamulec przedni słabnie, bo bez obciążonego tyłu opona nie trzyma w zakręcie.
+    const lift = spec.wheels === 2 ? this.liftShare('rear') : null;
+    const frontBrake = lift === null ? 1 : Math.max(0.15, Math.min(1, (lift - LIFT_SHARE) / LIFT_BAND));
     for (const w of this.body.wheels) {
-      w.brakeTorque = brake * spec.brakeTorque * w.def.brakeShare;
+      w.brakeTorque = brake * spec.brakeTorque * w.def.brakeShare * (w.def.steer ? frontBrake : 1);
       w.handTorque = input.handbrake && w.def.handbrake ? spec.handbrakeTorque : 0;
     }
     for (const w of this.tow?.wheels ?? []) {
       w.brakeTorque = brake * spec.brakeTorque * w.def.brakeShare;
     }
-    this.gear = Math.max(0, Math.min(eng.gears.length - 1, this.gear));
   }
 
   // --- Podłoże ---
@@ -631,24 +859,36 @@ export class Vehicle {
 
     this.stepWheels(a, h, ground, true);
     if (t) this.stepWheels(t, h, ground, false);
+    this.stepHull(a, ground);
+    if (t) this.stepHull(t, ground);
     if (t && this.spec.trailer) this.stepHitch(a, t);
     if (this.spec.wheels === 2) this.riderBalance(a);
+    if (this.righting) this.rightBody(a);
 
     // Opór powietrza działa na całe ciało; grawitację dodajemy przy całkowaniu.
     for (const b of t ? [a, t] : [a]) {
       const s = Math.sqrt(dot(b.vel, b.vel));
       b.force = add(b.force, scale(b.vel, -0.5 * AIR_DENSITY * this.spec.dragArea * s));
     }
+    // Docisk aerodynamiczny rośnie z kwadratem prędkości i znika, gdy auto leży na boku.
+    const cl = this.spec.downforce ?? 0;
+    if (cl > 0) {
+      const up = Math.max(0, rotate(a.q, UP).y);
+      const v2 = a.vel.x * a.vel.x + a.vel.z * a.vel.z;
+      a.force = add(a.force, { x: 0, y: -0.5 * AIR_DENSITY * cl * v2 * up, z: 0 });
+    }
 
     integrate(a, h);
     if (t) integrate(t, h);
-    this.collideWalls(ground, h);
+    this.collideWalls(ground);
   }
 
   /** Zawieszenie i opony wszystkich kół ciała. */
   private stepWheels(b: Chassis, h: number, ground: Ground, tractor: boolean): void {
     const u = rotate(b.q, UP);
     const uy = Math.max(u.y, 0.2);
+    // Przy dużym przechyle koła nie sięgają podłoża: ich siły wygasają, a kontakt przejmuje karoseria (stepHull).
+    const gate = clamp01((u.y - WHEELS_OFF) / (WHEELS_FULL - WHEELS_OFF));
     const grip = this.spec.grip;
     let contact = false;
     for (const w of b.wheels) {
@@ -657,15 +897,16 @@ export class Vehicle {
       const g = ground.sample(m.x, m.z, m.y);
       // Długość zawieszenia: od mocowania do podłoża wzdłuż osi zawieszenia.
       const ell = (m.y - g.y) / uy;
-      const vc = (w.ellPrev - ell) / h;
+      const vc = Math.max(-MAX_WHEEL_SPEED, Math.min(MAX_WHEEL_SPEED, (w.ellPrev - ell) / h));
       w.ellPrev = ell;
       let load = 0;
-      if (ell <= w.lMax) {
-        const x = w.lFree - ell;
+      if (gate > 0 && ell <= w.lMax) {
+        // Ściśnięcie ma twardy kres: mocowanie pod ziemią (teren, przewrócone auto) nie daje nieskończonej siły.
+        const x = Math.min(w.lFree - ell, w.compMax + BUMP_OVERRUN);
         let f = w.k * x + (vc > 0 ? w.cComp : w.cReb) * vc;
         if (x > w.compMax) f += w.kBump * (x - w.compMax);
         // Zawieszenie tylko pcha w górę; ciągnąć nie może, więc przy rozciągnięciu koło puszcza.
-        load = Math.max(0, f);
+        load = Math.max(0, f) * gate;
       }
       w.load = load;
       w.surface = g.surface;
@@ -678,13 +919,65 @@ export class Vehicle {
       } else {
         // W powietrzu koło swobodnie się kręci: tylko napęd i hamulec zmieniają jego obroty.
         const bw = brakeStep(w.omega, w.brakeTorque + w.handTorque);
-        w.omega += (w.driveTorque - bw.torque) / (w.inertia / h + bw.damping);
+        w.omega += (w.driveTorque - bw.torque) / (w.totalInertia / h + bw.damping);
         w.kappa = 0;
         w.alpha = 0;
         w.usage = 0;
       }
     }
     if (tractor) this.airborne = !contact;
+  }
+
+  /**
+   * Karoseria jako punkty obrysu (progi, zderzaki, krawędzie pokryw, dach), które mogą dotknąć podłoża.
+   * W zwykłej jeździe nie dotykają go wcale, więc nic nie zmieniają. Gdy auto się przewraca, kładzie
+   * się na dachu albo na boku i ślizga się na blasze, a nie zapada pod teren. Każdy punkt to
+   * sprężyna z tłumikiem w pionie i tarcie suche w poziomie.
+   */
+  private stepHull(b: Chassis, ground: Ground): void {
+    const u = rotate(b.q, UP);
+    // Dach i pokrywy sprawdzamy tylko przy przechyle: wcześniej nie mają jak dotknąć ziemi.
+    const count = u.y > 0.8 ? b.hullLow : b.hull.length;
+    const k = (b.mass * GRAVITY) / (4 * HULL_SAG);
+    const c = 2 * HULL_DAMPING * Math.sqrt((k * b.mass) / 4);
+    let contacts = 0;
+    for (let i = 0; i < count; i++) {
+      const r = rotate(b.q, b.hull[i]!);
+      const py = b.pos.y + r.y;
+      const g = ground.sample(b.pos.x + r.x, b.pos.z + r.z, py);
+      const depth = Math.min(HULL_MAX_DEPTH, g.y - py);
+      if (depth <= 0) continue;
+      contacts++;
+      const v = b.pointVelocity(r);
+      const fn = Math.max(0, k * depth - c * v.y);
+      const mu = HULL_FRICTION * surfaceFor(this.spec, g.surface).mu;
+      const vt = Math.sqrt(v.x * v.x + v.z * v.z);
+      // Tarcie suche wygładzone poniżej 0,3 m/s, żeby leżące auto nie drgało.
+      const slide = vt > 1e-6 ? (mu * fn * Math.min(1, vt / 0.3)) / vt : 0;
+      const f: V3 = { x: -v.x * slide, y: fn, z: -v.z * slide };
+      b.force = add(b.force, f);
+      b.torque = add(b.torque, cross(r, f));
+      if (b === this.body && v.y < -1) this.impact = Math.max(this.impact, -v.y);
+    }
+    b.hullContacts = contacts;
+  }
+
+  /** Pomoc w stawianiu: moment wokół osi, która obraca „górę” pojazdu ku górze świata, z tłumieniem obrotu. */
+  private rightBody(b: Chassis): void {
+    const u = rotate(b.q, UP);
+    let axis = cross(u, UP);
+    const len = Math.sqrt(axis.x * axis.x + axis.y * axis.y + axis.z * axis.z);
+    if (len < 0.25) {
+      // Dachem do dołu: kierunek obrotu jest dowolny, więc przewracamy wokół osi wzdłużnej.
+      const f = rotate(b.q, { x: 0, y: 0, z: -1 });
+      axis = normalize({ x: f.x, y: 0, z: f.z });
+      if (axis.x === 0 && axis.z === 0) axis = { x: 1, y: 0, z: 0 };
+    } else {
+      axis = scale(axis, 1 / len);
+    }
+    const spin = dot(rotate(b.q, b.w), axis);
+    const push = b.mass * GRAVITY * Math.max(0.4, this.spec.halfWidth) * 1.8 * Math.max(-0.5, Math.min(1, 1 - spin / 2.5));
+    b.torque = add(b.torque, scale(axis, push));
   }
 
   /** Siły opony jednego koła w kroku h (ślizg wzdłużny i boczny, elipsa tarcia, opór toczenia). */
@@ -707,34 +1000,40 @@ export class Vehicle {
     // Skala poślizgu: przy prawie zatrzymanym kole nie mniejsza niż 0,3 m/s, żeby auto na hamulcu nie pełzało.
     const D = Math.max(Math.abs(vx), Math.abs(wr), 0.3);
     const kappa = (wr - vx) / D;
-    const alpha = Math.atan2(vy, Math.max(Math.abs(vx), 0.5));
-    const limit = surf.mu * grip * w.load;
-    const fx0 = limit * magic(kappa, LONGITUDINAL);
-    const fy0 = -limit * magic(alpha, LATERAL);
+    const tanAlpha = vy / Math.max(Math.abs(vx), 0.5);
+    const limit = surf.mu * grip * tireLoad(w.load, (b.mass * GRAVITY) / b.wheels.length);
+    const slip = tireForce(kappa, tanAlpha);
+    const fx0 = limit * slip.fx;
+    const fy0 = limit * slip.fy;
     // Nachylenie krzywej wzdłużnej w punkcie pracy: pozwala całkować obroty koła niejawnie (stabilnie).
     const dk = 1e-3;
-    const K = Math.max(0, (limit * (magic(kappa + dk, LONGITUDINAL) - magic(kappa - dk, LONGITUDINAL))) / (2 * dk));
+    const tangent = (limit * (tireForce(kappa + dk, tanAlpha).fx - tireForce(kappa - dk, tanAlpha).fx)) / (2 * dk);
+    // Za szczytem krzywej styczna spada do zera i krok byłby jawny: koło przeskakiwałoby przez zerowy poślizg
+    // (chaotyczne drgania κ przy małych prędkościach). Nachylenie sieczne (siła / poślizg) to utrzymuje w ryzach.
+    const secant = Math.abs(kappa) > 0.02 ? fx0 / kappa : 0;
+    const K = Math.max(0, tangent, secant);
 
     // Moment hamulca przeciwny do obrotu; ABS zmniejsza go przy blokowaniu.
     // ABS obniża tylko hamulec roboczy; ręczny blokuje tylne koła, jak w prawdziwym aucie.
     let brake = w.brakeTorque;
     if (this.spec.abs && w.kappa < ABS_SLIP && brake > 0) brake *= ABS_FACTOR;
     const bw = brakeStep(w.omega, brake + w.handTorque);
-    const dw = (w.driveTorque - bw.torque - R * fx0) / (w.inertia / h + bw.damping + (R * R * K) / D);
+    const dw = (w.driveTorque - bw.torque - R * fx0) / (w.totalInertia / h + bw.damping + (R * R * K) / D);
     w.omega += dw;
     const dK = (R / D) * dw;
-    const fxRaw = fx0 + K * dK;
-    const ell2 = frictionEllipse(fxRaw, fy0, limit);
+    const capped = capForce(fx0 + K * dK, fy0, limit);
     // Opór toczenia: opona kosztuje energię, a na miękkim gruncie i trawie znacznie więcej.
     // Przy małych prędkościach działa jak tarcie suche (saturuje po kilku cm/s), więc stojące auto się nie chwieje.
     const roll = -(surf.crr + surf.crrSpeed * Math.abs(vx)) * w.load * Math.max(-1, Math.min(1, vx / 0.05));
-    const force = add(scale(ft, ell2.fx + roll), scale(rt, ell2.fy));
+    const force = add(scale(ft, capped.fx + roll), scale(rt, capped.fy));
     b.force = add(b.force, force);
     b.torque = add(b.torque, cross(rC, force));
 
     w.kappa = kappa;
-    w.alpha = alpha;
-    w.usage = ell2.usage;
+    w.alpha = Math.atan(tanAlpha);
+    w.usage = slip.usage;
+    w.contact = contact;
+    w.contactVelocity = vC;
   }
 
   /**
@@ -751,7 +1050,8 @@ export class Vehicle {
     const I = b.I.z;
     const wn = RIDER_FREQUENCY;
     const tau = -(I * wn * wn * (roll - target) + 2 * RIDER_DAMPING * wn * I * b.w.z);
-    b.torque = add(b.torque, rotate(b.q, { x: 0, y: 0, z: tau }));
+    const yaw = -b.I.y * RIDER_YAW_DAMPING * b.w.y;
+    b.torque = add(b.torque, rotate(b.q, { x: 0, y: yaw, z: tau }));
   }
 
   /** Sprzęg naczepy: sprężyna i tłumik w sworzniu, siła na ciągnik i naczepę w punkcie sworznia. */
@@ -771,93 +1071,146 @@ export class Vehicle {
 
   // --- Przeszkody ---
 
-  /** Bariery w pasie rozdziału i budynki: wypychają pojazd i zmieniają jego pęd w punkcie zderzenia. */
-  private collideWalls(ground: Ground, h: number): void {
+  /** Punkty obrysu w świecie: położenie bezwzględne i wektor od środka masy. */
+  private hullWorld(b: Chassis): { p: V3; r: V3 }[] {
+    return b.hull.map((local) => {
+      const r = rotate(b.q, local);
+      return { p: add(b.pos, r), r };
+    });
+  }
+
+  /**
+   * Bariery w pasie rozdziału, krawędzie mostów i budynki. Przeszkodę sprawdzamy punktami obrysu
+   * karoserii (a nie okręgiem wokół środka), więc auto uderza narożnikiem, a nie niewidzialnym kołem:
+   * impuls działa w prawdziwym punkcie styku i daje obrót, a tarcie o ścianę hamuje przy ocieraniu.
+   */
+  private collideWalls(ground: Ground): void {
     const b = this.body;
     let hitAny = false;
     const hit = ground.road(b.pos.x, b.pos.z, this.y);
-    const limitBarrier = BARRIER_HALF + this.spec.halfWidth;
+    const pts = this.hullWorld(b);
+    // Największy zasięg obrysu od środka (m): w tym oknie bariera może jeszcze dotknąć karoserii.
+    const reach = Math.sqrt(this.spec.halfWidth * this.spec.halfWidth + this.spec.halfLength * this.spec.halfLength) + 0.3;
 
     // Płyta mostu: bariery po obu krawędziach, z płyty nie da się zjechać.
     if (hit && hit.deck) {
-      const edge = hit.halfWidth - this.spec.halfWidth - 0.4;
-      if (Math.abs(hit.offset) > edge) {
-        const push = Math.sign(hit.offset) * edge - hit.offset;
-        this.collide(b, -hit.tz * Math.sign(push), hit.tx * Math.sign(push), Math.abs(push), h);
-        hitAny = true;
-      }
+      const side = Math.sign(hit.offset) || 1;
+      const edge = hit.halfWidth - 0.4;
+      const n: V3 = { x: hit.tz * side, y: 0, z: -hit.tx * side };
+      const depths = pts.map(({ p }) => side * (hit.offset + (p.x - b.pos.x) * -hit.tz + (p.z - b.pos.z) * hit.tx) - edge);
+      if (this.bump(b, n, pts, depths)) hitAny = true;
     }
 
-    if (hit && hit.kind === 'highway') {
-      if (hit.barrier && Math.abs(hit.offset) < limitBarrier) {
-        const side = this.barrierSide || Math.sign(hit.offset) || 1;
-        const depth = limitBarrier - Math.abs(hit.offset);
-        this.collide(b, -hit.tz * side, hit.tx * side, depth, h);
-        hitAny = true;
-      } else {
-        this.barrierSide = Math.sign(hit.offset);
-      }
+    if (hit && hit.kind === 'highway' && hit.barrier && Math.abs(hit.offset) < BARRIER_HALF + reach) {
+      // Strona jest zapamiętana z chwili, gdy środek był jeszcze daleko od bariery (szybki pojazd nie przeskoczy).
+      const side = this.barrierSide || Math.sign(hit.offset) || 1;
+      const n: V3 = { x: -hit.tz * side, y: 0, z: hit.tx * side };
+      const depths = pts.map(({ p }) => BARRIER_HALF - side * (hit.offset + (p.x - b.pos.x) * -hit.tz + (p.z - b.pos.z) * hit.tx));
+      if (this.bump(b, n, pts, depths)) hitAny = true;
+    } else if (hit && hit.kind === 'highway') {
+      this.barrierSide = Math.sign(hit.offset);
     } else {
       this.barrierSide = 0;
     }
 
-    for (const f of ground.buildings?.(b.pos.x, b.pos.z, this.spec.halfLength + 1) ?? []) {
+    for (const f of ground.buildings?.(b.pos.x, b.pos.z, this.spec.halfLength + 2) ?? []) {
       // Przeszkoda na innym poziomie (np. wyspa ronda pod wiaduktem) nie blokuje.
       if (this.y > f.top + 0.3 || this.y < f.base - 4) continue;
-      const r = this.spec.halfWidth + 0.4;
-      const dx = b.pos.x - f.x;
-      const dz = b.pos.z - f.z;
       if (f.ux === 0 && f.uz === 0) {
-        const dist = Math.sqrt(dx * dx + dz * dz);
-        const depth = f.w / 2 + r - dist;
-        if (depth <= 0) continue;
-        const nx = dist > 1e-6 ? dx / dist : 1;
-        const nz = dist > 1e-6 ? dz / dist : 0;
-        this.collide(b, nx, nz, depth, h);
-        hitAny = true;
+        // Walec (pień, słup): normalna od osi do punktu.
+        let n: V3 = { x: 1, y: 0, z: 0 };
+        let deepest = 0;
+        const depths = pts.map(({ p }) => {
+          const dx = p.x - f.x;
+          const dz = p.z - f.z;
+          const dist = Math.sqrt(dx * dx + dz * dz);
+          return f.w / 2 - dist;
+        });
+        for (let i = 0; i < pts.length; i++) {
+          if (depths[i]! > deepest) {
+            deepest = depths[i]!;
+            const dx = pts[i]!.p.x - f.x;
+            const dz = pts[i]!.p.z - f.z;
+            const dist = Math.sqrt(dx * dx + dz * dz);
+            n = dist > 1e-6 ? { x: dx / dist, y: 0, z: dz / dist } : n;
+          }
+        }
+        if (deepest > 0 && this.bump(b, n, pts, depths)) hitAny = true;
         continue;
       }
-      const a = dx * f.ux + dz * f.uz;
-      const c = dx * f.vx + dz * f.vz;
-      const pa = f.w / 2 + r - Math.abs(a);
-      const pc = f.d / 2 + r - Math.abs(c);
-      if (pa <= 0 || pc <= 0) continue;
-      if (pa < pc) {
-        const s = Math.sign(a) || 1;
-        this.collide(b, f.ux * s, f.uz * s, pa, h);
-      } else {
-        const s = Math.sign(c) || 1;
-        this.collide(b, f.vx * s, f.vz * s, pc, h);
+      // Prostokąt obrócony: dla każdego punktu płytsza z dwóch osi wyznacza ścianę, o którą uderza.
+      let best = 0;
+      let n: V3 = { x: f.ux, y: 0, z: f.uz };
+      for (const { p } of pts) {
+        const dx = p.x - f.x;
+        const dz = p.z - f.z;
+        const a = dx * f.ux + dz * f.uz;
+        const c = dx * f.vx + dz * f.vz;
+        const pa = f.w / 2 - Math.abs(a);
+        const pc = f.d / 2 - Math.abs(c);
+        if (pa <= 0 || pc <= 0) continue;
+        const depth = Math.min(pa, pc);
+        if (depth > best) {
+          best = depth;
+          n = pa < pc ? { x: f.ux * (Math.sign(a) || 1), y: 0, z: f.uz * (Math.sign(a) || 1) } : { x: f.vx * (Math.sign(c) || 1), y: 0, z: f.vz * (Math.sign(c) || 1) };
+        }
       }
-      hitAny = true;
+      if (best <= 0) continue;
+      // Głębokość każdego punktu liczona wzdłuż wybranej normalnej (pozostałe punkty tej samej ściany).
+      const alongU = Math.abs(n.x * f.ux + n.z * f.uz) > 0.5;
+      const half = alongU ? f.w / 2 : f.d / 2;
+      const latHalf = alongU ? f.d / 2 : f.w / 2;
+      const lx = alongU ? f.vx : f.ux;
+      const lz = alongU ? f.vz : f.uz;
+      const depths = pts.map(({ p }) => {
+        const dx = p.x - f.x;
+        const dz = p.z - f.z;
+        const along = dx * n.x + dz * n.z;
+        const lat = dx * lx + dz * lz;
+        return Math.abs(lat) < latHalf && Math.abs(along) < half ? half - along : 0;
+      });
+      if (this.bump(b, n, pts, depths)) hitAny = true;
     }
     this.touching = hitAny;
   }
 
   /**
-   * Zderzenie z pionową ścianą o normalnej (nx, nz) skierowanej od ściany do pojazdu:
-   * wypychamy środek, a prędkość w punkcie zderzenia (narożnik najbliżej ściany) odwracamy
-   * z współczynnikiem odbicia 0,1. Impuls w narożniku daje też moment obrotu.
+   * Zderzenie z pionową ścianą o normalnej n (pozioma, ze ściany do pojazdu). depths[i] to zagłębienie
+   * i-tego punktu obrysu w ścianie. Pojazd jest odsuwany o największe zagłębienie, a w każdym punkcie, który
+   * wbija się w ścianę, zmieniamy prędkość impulsem (odbicie z małym współczynnikiem) i tarciem stycznym.
    */
-  private collide(b: Chassis, nx: number, nz: number, depth: number, h: number): void {
-    if (!(depth > 0)) return;
-    const n = normalize({ x: nx, y: 0, z: nz });
-    b.pos = add(b.pos, scale(n, depth));
-    // Punkt zderzenia: narożnik po stronie ściany (w układzie pojazdu).
-    const nb = rotateInverse(b.q, n);
-    const local = { x: -nb.x * this.spec.halfWidth, y: 0, z: -nb.z * this.spec.halfLength };
-    const r = rotate(b.q, local);
-    const wv = rotate(b.q, b.w);
-    const vn = dot(add(b.vel, cross(wv, r)), n);
-    if (vn >= 0) return;
-    const rn = cross(r, n);
-    const rnB = rotateInverse(b.q, rn);
-    const invMass = 1 / b.mass + rnB.x * rnB.x / b.I.x + rnB.y * rnB.y / b.I.y + rnB.z * rnB.z / b.I.z;
-    const j = (-(1 + 0.1) * vn) / invMass;
-    b.vel = add(b.vel, scale(n, j / b.mass));
-    const dwB = rotateInverse(b.q, scale(cross(r, n), j));
-    b.w = { x: b.w.x + dwB.x / b.I.x, y: b.w.y + dwB.y / b.I.y, z: b.w.z + dwB.z / b.I.z };
-    void h;
+  private bump(b: Chassis, n: V3, pts: { p: V3; r: V3 }[], depths: number[]): boolean {
+    let deepest = 0;
+    for (const d of depths) deepest = Math.max(deepest, d);
+    if (!(deepest > 0)) return false;
+    b.pos = add(b.pos, scale(n, deepest));
+    for (let i = 0; i < pts.length; i++) {
+      if (!(depths[i]! > 0)) continue;
+      const r = pts[i]!.r;
+      const v = b.pointVelocity(r);
+      const vn = dot(v, n);
+      if (vn >= 0) continue;
+      const rnB = rotateInverse(b.q, cross(r, n));
+      const invMass = 1 / b.mass + (rnB.x * rnB.x) / b.I.x + (rnB.y * rnB.y) / b.I.y + (rnB.z * rnB.z) / b.I.z;
+      const j = (-(1 + WALL_RESTITUTION) * vn) / invMass;
+      this.applyImpulse(b, r, scale(n, j));
+      // Tarcie o ścianę: hamuje ślizg wzdłuż niej, nie więcej niż potrzeba do zatrzymania punktu.
+      const vt = sub(v, scale(n, vn));
+      const vtLen = Math.sqrt(vt.x * vt.x + vt.y * vt.y + vt.z * vt.z);
+      if (vtLen > 1e-3) {
+        const jt = Math.min(WALL_FRICTION * j, b.mass * vtLen * 0.5);
+        this.applyImpulse(b, r, scale(vt, -jt / vtLen));
+      }
+      if (b === this.body) this.impact = Math.max(this.impact, -vn);
+    }
+    return true;
+  }
+
+  /** Impuls J (świat) w punkcie o wektorze r od środka masy: zmienia pęd i prędkość kątową. */
+  private applyImpulse(b: Chassis, r: V3, J: V3): void {
+    b.vel = add(b.vel, scale(J, 1 / b.mass));
+    const dw = rotateInverse(b.q, cross(r, J));
+    b.w = { x: clampSpin(b.w.x + dw.x / b.I.x), y: clampSpin(b.w.y + dw.y / b.I.y), z: clampSpin(b.w.z + dw.z / b.I.z) };
   }
 
   // --- Wyjście dla reszty gry ---
@@ -877,8 +1230,22 @@ export class Vehicle {
     // Poślizg: buksowanie i blokada wzdłużne, ślizg boczny.
     let skid = 0;
     let surfaceWeight = -1;
-    for (const w of this.body.wheels) {
-      if (w.load <= 0) continue;
+    const wheels = this.body.wheels;
+    for (let i = 0; i < wheels.length; i++) {
+      const w = wheels[i]!;
+      const view = this.wheelViews[i]!;
+      view.grounded = w.load > 0;
+      view.driven = w.def.driven;
+      view.load = w.load / w.restLoad;
+      view.surface = w.surface;
+      view.rim = w.omega * w.radius;
+      if (w.load <= 0) {
+        view.slip = 0;
+        view.kind = 0;
+        view.kappa = 0;
+        view.alpha = 0;
+        continue;
+      }
       const longitudinal = Math.min(1, Math.max(0, (Math.abs(w.kappa) - 0.15) / 0.2));
       const lateral = Math.min(1, Math.max(0, (Math.abs(w.alpha) - 0.1) / 0.15));
       skid = Math.max(skid, longitudinal, lateral);
@@ -886,6 +1253,21 @@ export class Vehicle {
         surfaceWeight = w.load;
         this.surface = w.surface;
       }
+      view.x = w.contact.x;
+      view.y = w.contact.y;
+      view.z = w.contact.z;
+      view.vx = w.contactVelocity.x;
+      view.vz = w.contactVelocity.z;
+      view.kappa = w.kappa;
+      view.alpha = w.alpha;
+      // Każde koło ma własny poślizg, ważony tym, jak mocno jest dociśnięte: koło odciążone prawie nie dymi.
+      const weight = Math.min(1.4, view.load);
+      const burn = Math.max(0, w.kappa - 0.12) / 0.3;
+      const lock = Math.max(0, -w.kappa - 0.2) / 0.4;
+      const side = Math.max(0, Math.abs(w.alpha) - 0.1) / 0.17;
+      const strongest = Math.max(burn, lock, side);
+      view.kind = strongest <= 0.02 ? 0 : burn >= lock && burn >= side ? 1 : lock >= side ? -1 : 2;
+      view.slip = Math.min(1, strongest) * Math.min(1, weight);
     }
     this.skid = skid;
     // Nawierzchnia dla pojazdu w powietrzu zostaje ta sprzed skoku.

@@ -1,4 +1,4 @@
-import type { Quality } from '../save';
+import type { Quality, SavedWorld } from '../save';
 
 export interface MenuHandlers {
   onContinue(): void;
@@ -10,6 +10,8 @@ export interface MenuHandlers {
   onJournal(): void;
   /** Zaczyna bieżący świat od nowa (start, pusty dziennik i licznik). */
   onReset(): void;
+  /** Usuwa zapisany postęp wskazanego świata (może to być bieżący). */
+  onForgetWorld(seed: string): void;
 }
 
 /** Stan pokazywany w menu. */
@@ -21,6 +23,8 @@ export interface MenuState {
   continueLabel: string;
   /** Krótka informacja o bieżącym świecie (km, odkrycia). */
   info: string;
+  /** Wszystkie światy z zapisanym postępem. */
+  worlds: SavedWorld[];
 }
 
 const RANDOM_WORDS = ['mazury', 'bieszczady', 'kaszuby', 'roztocze', 'podlasie', 'jura', 'pieniny', 'warmia', 'suwalszczyzna', 'beskidy', 'kurpie', 'żuławy'];
@@ -28,6 +32,11 @@ const RANDOM_WORDS = ['mazury', 'bieszczady', 'kaszuby', 'roztocze', 'podlasie',
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
 
 /** Menu startowe i menu pauzy (Esc): seed, pojazd, jakość, dźwięk, link, dziennik. */
+/** Rozmiar w bajtach po polsku, do wyświetlenia: „12 kB”. */
+function formatBytes(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} kB`;
+}
+
 export class Menu {
   private readonly root = $<HTMLDivElement>('#menu');
   private readonly seedInput = $<HTMLInputElement>('#seed-input');
@@ -36,13 +45,19 @@ export class Menu {
   private readonly continueButton = $<HTMLButtonElement>('#menu-continue');
   private readonly worldInfo = $<HTMLParagraphElement>('#menu-world-info');
   private readonly resetButton = $<HTMLButtonElement>('#menu-reset');
+  private readonly worldList = $<HTMLUListElement>('#menu-worlds');
+  private readonly worldsCount = $<HTMLSpanElement>('#menu-worlds-count');
   private continueLabel = 'Ruszaj';
   private loading = true;
   private statusTimer = 0;
   private resetTimer = 0;
+  private forgetTimer = 0;
+  /** Seed świata, którego usunięcie czeka na drugie kliknięcie. */
+  private armedForget = '';
   /** Seed bieżącego świata i informacja o nim. */
   private seed = '';
   private info = '';
+  private worlds: SavedWorld[] = [];
 
   constructor(h: MenuHandlers) {
     // Jeden główny przycisk (i Enter w polu seeda): jeśli wpisany seed różni się
@@ -69,6 +84,18 @@ export class Menu {
       }
       this.armReset(false);
       h.onReset();
+    });
+    // Lista zapisanych światów: usunięcie wymaga drugiego kliknięcia w tym samym wierszu.
+    this.worldList.addEventListener('click', (e) => {
+      const button = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-seed]');
+      const seed = button?.dataset.seed;
+      if (!seed) return;
+      if (this.armedForget !== seed) {
+        this.armForget(seed);
+        return;
+      }
+      this.armForget('');
+      h.onForgetWorld(seed);
     });
     this.choice('#menu-vehicle', (v) => h.onVehicle(Number(v)));
     this.choice('#menu-quality', (v) => h.onQuality(v as Quality));
@@ -100,8 +127,48 @@ export class Menu {
     this.mark('#menu-quality', state.quality);
     this.sound.checked = state.sound;
     this.continueLabel = state.continueLabel;
+    this.worlds = state.worlds;
     this.armReset(false);
+    this.armForget('');
+    this.renderWorlds();
     this.showContinue();
+  }
+
+  /** Lista światów: nazwa, postęp, zajętość i przycisk usunięcia (bez innerHTML: seed to dane użytkownika). */
+  private renderWorlds(): void {
+    const total = this.worlds.reduce((sum, w) => sum + w.bytes, 0);
+    this.worldsCount.textContent = this.worlds.length ? `(${this.worlds.length} · ${formatBytes(total)})` : '';
+    this.worldList.replaceChildren();
+    if (this.worlds.length === 0) {
+      const empty = document.createElement('li');
+      empty.className = 'hint';
+      empty.textContent = 'Brak zapisanych światów.';
+      this.worldList.append(empty);
+      return;
+    }
+    for (const w of this.worlds) {
+      const row = document.createElement('li');
+      const name = document.createElement('span');
+      name.className = 'world-name';
+      name.textContent = w.seed + (w.seed === this.seed ? ' (bieżący)' : '');
+      const stats = document.createElement('span');
+      stats.className = 'hint';
+      stats.textContent = `${w.km.toFixed(1)} km · ${w.discoveries} odkryć · ${formatBytes(w.bytes)}`;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'danger';
+      button.dataset.seed = w.seed;
+      button.textContent = this.armedForget === w.seed ? 'Na pewno?' : 'Usuń';
+      row.append(name, stats, button);
+      this.worldList.append(row);
+    }
+  }
+
+  private armForget(seed: string): void {
+    window.clearTimeout(this.forgetTimer);
+    this.armedForget = seed;
+    if (seed) this.forgetTimer = window.setTimeout(() => this.armForget(''), 4000);
+    this.renderWorlds();
   }
 
   /** Świat wokół auta jeszcze się wczytuje: przycisk startu czeka. */

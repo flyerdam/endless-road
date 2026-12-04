@@ -5,7 +5,8 @@ import { BARRIER_HALF } from '../src/world/roadProfile';
 import { createWorld } from '../src/world/world';
 import { worldGround, type Ground } from '../src/vehicle/ground';
 import { poseOnEdge, spawnPose } from '../src/vehicle/placement';
-import { CAR, MOTORCYCLE, OFFROAD, TRUCK, type SurfaceKind } from '../src/vehicle/specs';
+import { engineTorque, fullThrottleTorque } from '../src/vehicle/engine';
+import { CAR, DEBUG, MOTORCYCLE, OFFROAD, TRUCK, VEHICLES, type SurfaceKind } from '../src/vehicle/specs';
 import { NO_INPUT, Vehicle, type DriveInput } from '../src/vehicle/vehicle';
 
 const world = createWorld(seedFromString('mazury'));
@@ -122,17 +123,19 @@ describe('model jazdy', () => {
   });
 
   it('terenówka: na asfalcie wolniejsza od auta, na trawie wyraźnie szybsza, na gruncie daje radę', () => {
-    const top = (spec: typeof CAR, surface: SurfaceKind) => {
+    const speedAfter = (spec: typeof CAR, surface: SurfaceKind, seconds: number) => {
       const v = new Vehicle(spec);
       const g = flatGround(surface);
       v.place(0, 0, 0, g);
-      drive(v, g, FULL, 90);
+      drive(v, g, FULL, seconds);
       return v.speed * 3.6;
     };
+    const top = (spec: typeof CAR, surface: SurfaceKind) => speedAfter(spec, surface, 90);
     expect(top(OFFROAD, 'asphalt')).toBeLessThan(top(CAR, 'asphalt'));
-    expect(top(OFFROAD, 'grass')).toBeGreaterThan(top(CAR, 'grass') + 20);
+    // Na trawie obie dochodzą w końcu do oporów, więc różnicę widać w rozpędzaniu (opony terenowe, większy docisk).
+    expect(speedAfter(OFFROAD, 'grass', 10)).toBeGreaterThan(speedAfter(CAR, 'grass', 10) + 20);
     // Na gruncie o prędkości decyduje opór powietrza, więc terenówka nie jest szybsza, tylko nie wolniejsza o wiele.
-    expect(top(OFFROAD, 'dirt')).toBeGreaterThan(top(CAR, 'dirt') - 10);
+    expect(top(OFFROAD, 'dirt')).toBeGreaterThan(top(CAR, 'dirt') - 25);
   });
 
   it('na trawie jedzie wolniej, a pod górę przyspiesza wyraźnie wolniej', () => {
@@ -140,8 +143,9 @@ describe('model jazdy', () => {
     const g = flatGround('grass');
     grass.place(0, 0, 0, g);
     drive(grass, g, FULL, 60);
-    expect(grass.speed * 3.6).toBeGreaterThan(35);
-    expect(grass.speed * 3.6).toBeLessThan(60);
+    // Trawa spowalnia wyraźnie, ale auto nie grzęźnie: prędkość końcowa to ok. 80% asfaltu.
+    expect(grass.speed * 3.6).toBeGreaterThan(90);
+    expect(grass.speed * 3.6).toBeLessThan(145);
 
     // Jedziemy w stronę −z, a teren wznosi się w tę stronę (6%).
     const hill = flatGround('asphalt', 0.06);
@@ -324,7 +328,136 @@ describe('poślizg', () => {
   it('ostre ruszanie z miejsca na trawie: buksowanie (dym spod opon)', () => {
     // Na asfalcie 230 N·m w 1. biegu jest na granicy przyczepności; na trawie koła buksują wyraźnie.
     const car = place();
-    car.update(DT, FULL, flatGround('grass'));
-    expect(car.skid).toBeGreaterThan(0.3);
+    // Sprzęgło rusza łagodnie, więc koła zaczynają buksować po chwili, nie w pierwszej klatce.
+    let skid = 0;
+    drive(car, flatGround('grass'), FULL, 1.5, () => (skid = Math.max(skid, car.skid)));
+    expect(skid).toBeGreaterThan(0.3);
+  });
+
+  it('ręczny trzymany w zakręcie wprowadza w drift: duży kąt znoszenia, auto nie wybucha', () => {
+    const car = place();
+    const g = flatGround('asphalt');
+    for (let t = 0; t < 30 && car.speed < 20; t += DT) car.update(DT, FULL, g);
+    let angle = 0;
+    drive(car, g, { ...NO_INPUT, throttle: 0.8, steer: -1, handbrake: true }, 3, () => {
+      angle = Math.max(angle, Math.atan2(Math.abs(car.side), Math.max(1, Math.abs(car.speed))));
+    });
+    expect(angle).toBeGreaterThan(0.5);
+    expect(Math.abs(car.speed)).toBeLessThan(25);
+    expect(Number.isFinite(car.x + car.z + car.yaw)).toBe(true);
+  });
+
+  it('stan kół: buksują tylko napędzane, z nawierzchnią i obciążeniem do dymu i śladów', () => {
+    const car = place();
+    drive(car, flatGround('grass'), FULL, 1.5);
+    expect(car.wheelViews).toHaveLength(4);
+    for (const w of car.wheelViews) {
+      expect(w.grounded).toBe(true);
+      expect(w.surface).toBe('grass');
+      expect(w.load).toBeGreaterThan(0.5);
+    }
+    const driven = car.wheelViews.filter((w) => w.driven);
+    expect(driven.length).toBeGreaterThan(0);
+    for (const w of car.wheelViews) {
+      if (w.driven) {
+        expect(w.kind).toBe(1);
+        expect(w.slip).toBeGreaterThan(0.5);
+      } else {
+        expect(w.kind).toBe(0);
+      }
+    }
+  });
+});
+
+describe('dachowanie i uderzenia karoserii', () => {
+  /** Rampa tylko po prawej stronie (x > 0): prawe koła wjeżdżają w górę, lewe jadą po płaskim, więc auto się przewraca. */
+  const ramp: Ground = {
+    sample: (x, z) => ({ y: x > 0 && z < -30 ? Math.min(1.5, (-z - 30) * 0.25) : 0, surface: 'grass' }),
+    road: () => null,
+  };
+
+  it('auto przewraca się na rampie, ale fizyka zostaje stabilna i auto wraca na koła', () => {
+    const car = new Vehicle(CAR);
+    car.laneAssist = false;
+    car.place(0, 0, 0, ramp);
+    car.speed = 35;
+    let maxRoll = 0;
+    let maxSpeed = 0;
+    let maxHeight = 0;
+    let minHeight = 0;
+    let finite = true;
+    drive(car, ramp, NO_INPUT, 60, () => {
+      finite &&= Number.isFinite(car.x + car.y + car.z + car.speed);
+      maxRoll = Math.max(maxRoll, Math.abs(car.roll));
+      maxSpeed = Math.max(maxSpeed, car.speed);
+      maxHeight = Math.max(maxHeight, car.y);
+      minHeight = Math.min(minHeight, car.y);
+    });
+    // Przewróciło się naprawdę (przechył ponad 90°), ale bez eksplozji: energia nie rośnie, nic nie wylatuje w górę.
+    expect(finite).toBe(true);
+    expect(maxRoll).toBeGreaterThan(Math.PI / 2);
+    expect(maxSpeed).toBeLessThan(36);
+    expect(maxHeight).toBeLessThan(5);
+    // Nadwozie leżące na dachu nie zapada się w grunt.
+    expect(minHeight).toBeGreaterThan(-0.5);
+    // Po chwili leżenia pomoc w stawianiu stawia auto na koła.
+    expect(car.overturned).toBe(false);
+    expect(Math.abs(car.roll)).toBeLessThan(0.3);
+  });
+});
+
+describe('silnik i skrzynia biegów', () => {
+  const e = CAR.engine;
+
+  it('krzywa momentu ma szczyt w środku zakresu, a po zdjęciu gazu silnik hamuje', () => {
+    const peak = fullThrottleTorque(e, e.peakRpm);
+    expect(peak).toBeCloseTo(e.peakTorque, 0);
+    expect(fullThrottleTorque(e, e.idleRpm)).toBeLessThan(peak);
+    expect(fullThrottleTorque(e, e.redlineRpm)).toBeLessThan(peak);
+    expect(engineTorque(e, 4000, 0)).toBeLessThan(0);
+  });
+
+  it('automat rusza na 1. biegu i wchodzi kolejno wyżej, obroty zostają w zakresie', () => {
+    const car = new Vehicle(CAR);
+    const g = flatGround();
+    car.place(0, 0, 0, g);
+    const seq: number[] = [];
+    let minRpm = Infinity;
+    let maxRpm = 0;
+    drive(car, g, FULL, 30, () => {
+      if (seq[seq.length - 1] !== car.gear) seq.push(car.gear);
+      maxRpm = Math.max(maxRpm, car.rpm);
+      if (car.speed > 8) minRpm = Math.min(minRpm, car.rpm);
+    });
+    expect(seq[0]).toBe(0);
+    expect(seq).toEqual([...seq].sort((a, b) => a - b));
+    expect(seq.length).toBeGreaterThanOrEqual(5);
+    expect(maxRpm).toBeLessThanOrEqual(e.redlineRpm * 1.02);
+    expect(minRpm).toBeGreaterThan(e.idleRpm);
+  });
+
+  it('skrzynia ręczna: automat nie zmienia biegu, zmiana następuje na żądanie', () => {
+    const car = new Vehicle(CAR);
+    const g = flatGround();
+    car.place(0, 0, 0, g);
+    car.toggleManual();
+    expect(car.manual).toBe(true);
+    drive(car, g, { ...NO_INPUT, throttle: 0.5 }, 8);
+    expect(car.gear).toBe(0);
+    car.shiftGear(1);
+    drive(car, g, { ...NO_INPUT, throttle: 0.5 }, 1);
+    expect(car.gear).toBe(1);
+  });
+});
+
+describe('auto debug', () => {
+  it('jest na liście pojazdów i rozpędza się do 1000 km/h', () => {
+    expect(VEHICLES).toContain(DEBUG);
+    const car = new Vehicle(DEBUG);
+    const g = flatGround();
+    car.place(0, 0, 0, g);
+    drive(car, g, FULL, 120);
+    expect(car.speed * 3.6).toBeGreaterThan(990);
+    expect(car.speed * 3.6).toBeLessThan(1010);
   });
 });

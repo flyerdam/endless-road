@@ -1,6 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import { GENERATOR_VERSION } from '../src/core/version';
-import { defaultSave, isCurrentDiscovery, migrateSave } from '../src/save';
+import { defaultSave, forgetWorld, isCurrentDiscovery, migrateSave, savedWorlds } from '../src/save';
+
+describe('lista światów w zapisie', () => {
+  it('pokazuje każdy świat z postępem, najdłużej jeżdżony pierwszy', () => {
+    const data = {
+      ...defaultSave(),
+      discoveries: { mazury: [{ id: 't', name: 'A', kind: 'wieś', x: 0, z: 0, km: 0, at: 0 }], beskidy: [], pusty: [] },
+      distance: { mazury: 2500, kaszuby: 9000, beskidy: 200 },
+    };
+    const worlds = savedWorlds(data);
+    expect(worlds.map((w) => w.seed)).toEqual(['kaszuby', 'mazury', 'beskidy']);
+    expect(worlds[0]).toMatchObject({ seed: 'kaszuby', km: 9, discoveries: 0 });
+    expect(worlds[1]).toMatchObject({ seed: 'mazury', km: 2.5, discoveries: 1 });
+    expect(worlds.every((w) => w.bytes > 0)).toBe(true);
+  });
+
+  it('zapomnienie świata usuwa tylko jego wpisy', () => {
+    const data = { ...defaultSave(), discoveries: { mazury: [], beskidy: [] }, distance: { mazury: 100, beskidy: 200 } };
+    forgetWorld(data, 'mazury');
+    expect(savedWorlds(data).map((w) => w.seed)).toEqual(['beskidy']);
+    forgetWorld(data, 'nieznany');
+    expect(savedWorlds(data)).toHaveLength(1);
+  });
+});
 
 describe('zapis gry', () => {
   it('brak lub uszkodzony zapis daje stan domyślny', () => {
