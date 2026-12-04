@@ -35,11 +35,11 @@ Gra działa pod adresem `http://localhost:5173`.
 
 Pad (Gamepad API): lewa gałka skręca, prawy spust to gaz, lewy hamulec, przycisk A to ręczny.
 
-## Wdrożenie na Netlify
+## Wdrożenie na GitHub Pages
 
-Repozytorium podłączone do Netlify buduje się samo według `netlify.toml`: najpierw lint i testy, potem `npm run build`, publikacja katalogu `dist`. Pliki z hashem w nazwie mają nagłówek cache na rok.
+Każdy push na `main` uruchamia `.github/workflows/pages.yml`: najpierw lint i testy, potem `npm run build` i publikacja katalogu `dist`. Strona działa pod adresem https://flyerdam.github.io/endless-road/ (`base` w `vite.config.ts` to `/endless-road/`).
 
-Ręcznie (Netlify CLI): `npm run build`, a potem `netlify deploy --prod --dir dist`.
+Pierwsze uruchomienie wymaga włączenia Pages w ustawieniach repozytorium: Settings → Pages → Source: GitHub Actions. Ręcznie: zakładka Actions → „GitHub Pages” → Run workflow.
 
 ## Podgląd sieci dróg
 

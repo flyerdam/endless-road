@@ -1,6 +1,8 @@
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
+  // GitHub Pages serwuje projekt pod /endless-road/, więc wszystkie adresy zasobów mają ten prefiks.
+  base: '/endless-road/',
   build: {
     target: 'es2022',
     // Three.js sam w sobie waży ~550 kB; to oczekiwane.

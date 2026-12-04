@@ -2,7 +2,7 @@
 
 Relaksująca gra przeglądarkowa: niekończąca się jazda autem, motocyklem lub tirem po świecie generowanym proceduralnie i deterministycznie z seeda. Ten sam seed daje zawsze ten sam świat: te same drogi, miasteczka, wsie i zakłady.
 
-Hosting docelowo na Netlify jako statyczna strona. W MVP nie ma backendu ani zapisu sieciowego, stan trzymamy tylko w `localStorage`.
+Hosting na GitHub Pages jako statyczna strona (wdrożenie z GitHub Actions). W MVP nie ma backendu ani zapisu sieciowego, stan trzymamy tylko w `localStorage`.
 
 ---
 
@@ -36,7 +36,7 @@ Hosting docelowo na Netlify jako statyczna strona. W MVP nie ma backendu ani zap
 | Obszar | Wybór | Dlaczego |
 |---|---|---|
 | Język | TypeScript | Generator jest złożony, a typy pilnują struktur danych |
-| Bundler | Vite | Szybki dev server i statyczny build w `dist/`, który Netlify serwuje bez konfiguracji |
+| Bundler | Vite | Szybki dev server i statyczny build w `dist/`, który GitHub Pages serwuje po ustawieniu `base` |
 | Rendering | Three.js | Dojrzały silnik 3D z instancingiem, mgłą i cieniami, bez narzutu pełnego silnika gry |
 | Styl grafiki | low-poly, flat shading, kolory wierzchołków | Tani w renderowaniu, spokojny i czytelny, nie wymaga tekstur |
 | Generowanie w tle | Web Worker (+ `comlink`) | Generacja chunków nie blokuje klatek |
@@ -44,7 +44,7 @@ Hosting docelowo na Netlify jako statyczna strona. W MVP nie ma backendu ani zap
 | Audio | Web Audio API (oscylatory i szum) | Brak assetów do ładowania, dźwięk silnika zależy od obrotów |
 | UI | czysty DOM i CSS (opcjonalnie Preact) | Interfejs jest mały: menu, HUD, mapa |
 | Testy | Vitest | Testy determinizmu i logiki generatora |
-| Hosting | Netlify | `npm run build`, katalog publikacji `dist` |
+| Hosting | GitHub Pages | `npm run build`, katalog `dist` publikowany przez GitHub Actions |
 
 ---
 
@@ -183,7 +183,7 @@ Kamera z tyłu z wygładzonym podążaniem, kamera z kabiny lub kasku oraz kamer
 ```
 endless_road/
 ├─ index.html
-├─ netlify.toml
+├─ .github/workflows/pages.yml
 ├─ src/
 │  ├─ main.ts                 # bootstrap, pętla gry
 │  ├─ core/
@@ -283,8 +283,8 @@ Szacunki zakładają jedną osobę pracującą w trybie hobbystycznym. Każdy et
 ### M10 — Wydajność, testy przeglądarek, wydanie (2–3 dni)
 - Profilowanie (draw calle, czas generacji chunku, GC), presety jakości.
 - Test determinizmu cross-browser: Chrome, Firefox i Safari liczą hash danych chunku dla tych samych współrzędnych, a wyniki porównujemy (np. ukryta strona `/debug`).
-- Ekran ładowania, favicon, meta tagi, nagłówki cache w `netlify.toml` dla assetów z hashem w nazwie.
-- **Gotowe gdy:** MVP jest na produkcji Netlify.
+- Ekran ładowania, favicon, meta tagi, cache assetów z hashem w nazwie (GitHub Pages nie pozwala ustawiać własnych nagłówków).
+- **Gotowe gdy:** MVP jest na produkcji (GitHub Pages).
 
 **Razem:** ok. 30–40 dni roboczych. Najwięcej ryzyka niesie M3, dlatego idzie wcześnie, zaraz po terenie.
 
@@ -304,7 +304,7 @@ Wszystkie etapy M0–M10 są zaimplementowane: 70 testów, lint i build przechod
 | M7 | gotowe | Motocykl z przechyłem, tir z naczepą przegubową, kamery per pojazd. |
 | M8 | gotowe | Niebo, doba w 20 min, okna i latarnie, reflektor, dźwięk syntezowany. |
 | M9 | gotowe | Menu, zapis w localStorage, link, mapa pełnoekranowa, dziennik odkryć. |
-| M10 | wdrożone | https://endless-road.netlify.app (wdrożenie ręczne z Netlify CLI). Presety jakości, wyprzedzające wczytywanie danych, strona `?check=determinism`. Zostało: automatyczne wdrożenia z repozytorium oraz sprawdzenie w Firefoxie i Safari. |
+| M10 | wdrożone | https://flyerdam.github.io/endless-road/ (wcześniej Netlify, wdrożenie ręczne z Netlify CLI). Presety jakości, wyprzedzające wczytywanie danych, strona `?check=determinism`. Automatyczne wdrożenia z `main` przez GitHub Actions. Zostało: sprawdzenie w Firefoxie i Safari. |
 
 Znane uproszczenia MVP: skrzyżowania tylko w węzłach regionów (płaskie place, także dla autostrad), rzadkie przecięcia dróg bez skrzyżowania, brak ruchu ulicznego, kolizje tylko z barierą i budynkami (drzewa są „przenikalne”).
 
@@ -320,7 +320,7 @@ Znane uproszczenia MVP: skrzyżowania tylko w węzłach regionów (płaskie plac
 - [ ] Cykl dnia i nocy oraz dźwięk.
 - [ ] Mapa, dziennik odkryć, link z seedem i pozycją.
 - [ ] Stabilne 60 FPS na średnim laptopie (preset „średni”).
-- [ ] Wdrożone na Netlify z automatycznym buildem z repozytorium Git.
+- [ ] Wdrożone na GitHub Pages z automatycznym buildem z repozytorium Git.
 
 ---
 
@@ -342,10 +342,10 @@ Znane uproszczenia MVP: skrzyżowania tylko w węzłach regionów (płaskie plac
 
 Ocena MVP (27.11.2026): pomysł się broni, ale silnik świata trzeba przebudować. Sieć dróg wygląda jak siatka połączonych punktów. Brakuje dużych miast. Drogi krajowe nie reagują na trudny teren. Ulice w miasteczkach są ubogie. Skrzyżowania (płaskie place, także na autostradzie) są nie do przyjęcia.
 
-Każdy etap kończy się wdrożeniem na Netlify. Zmiany generatora podnoszą `GENERATOR_VERSION` i zamrażają nowy odcisk świata.
+Każdy etap kończy się wdrożeniem na GitHub Pages. Zmiany generatora podnoszą `GENERATOR_VERSION` i zamrażają nowy odcisk świata.
 
 ### Etap 1 — Porządek i stabilność (krótko)
-- Repozytorium git, a potem GitHub i automatyczne wdrożenia z Netlify (lint i testy przed każdym deployem).
+- Repozytorium git, a potem GitHub i automatyczne wdrożenia z GitHub Pages (lint i testy przed każdym deployem).
 - Zapis odporny na zmianę generatora: po zmianie wersji pozycja z zapisu trafia na najbliższą drogę nowego świata zamiast na start.
 - Three.js w osobnym pliku (lepszy cache przeglądarki) i ekran ładowania do czasu pierwszych chunków.
 - Pomiar płynności w przeglądarce. Determinizm sprawdzony w Firefoxie i Safari (`?check=determinism`).
