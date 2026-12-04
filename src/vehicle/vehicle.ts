@@ -91,6 +91,12 @@ const RIGHTING_DELAY = 1.8;
 const MAX_WHEEL_SPEED = 15;
 const BUMP_OVERRUN = 0.06;
 
+/** Bufory robocze stepWheels (najwyżej 8 kół na bryłę): bez alokacji w podkroku fizyki. */
+const MOUNTS: V3[] = [];
+const ELLS = new Float64Array(8);
+const COMP = new Float64Array(8);
+const FORCE = new Float64Array(8);
+
 function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
 }
@@ -434,6 +440,12 @@ export class Vehicle {
   set gear(g: number) {
     this.powertrain.gear = Math.max(0, Math.min(this.spec.engine.gears.length - 1, Math.round(g)));
   }
+  /** Stan silnika dla dźwięku: obroty, przepustnica po regulatorze, doładowanie i ogranicznik. */
+  get engineSound(): { rpm: number; throttle: number; boost: number; limiter: boolean } {
+    const p = this.powertrain;
+    return { rpm: p.rpm, throttle: p.throttle, boost: p.boost, limiter: p.limiter };
+  }
+
   get rpm(): number {
     return this.powertrain.rpm;
   }
@@ -486,11 +498,11 @@ export class Vehicle {
     return forwardOf(this.yaw);
   }
 
-  /** Największy kąt skrętu kół przy prędkości v (m/s): przy dużej prędkości ograniczony przyspieszeniem bocznym. */
+  /** Największy kąt skrętu kół przy prędkości v (m/s): przy dużej prędkości ograniczony przyspieszeniem bocznym plus zapas na kąt znoszenia opon. */
   steerLimit(v: number): number {
-    const { maxSteer, maxLateralAccel, wheelbase } = this.spec;
+    const { maxSteer, maxLateralAccel, wheelbase, steerMargin } = this.spec;
     const av = Math.abs(v);
-    return av > 0.1 ? Math.min(maxSteer, Math.atan((maxLateralAccel * wheelbase) / (av * av))) : maxSteer;
+    return av > 0.1 ? Math.min(maxSteer, Math.atan((maxLateralAccel * wheelbase) / (av * av)) + steerMargin) : maxSteer;
   }
 
   /** Stawia pojazd w miejscu (x, z) z kierunkiem yaw, w bezruchu, na podłożu. */
@@ -777,7 +789,7 @@ export class Vehicle {
     const alpha = wrapAngle(yawOf(gx, gz) - this.yaw);
     if (Math.abs(alpha) > 0.5) return null;
     const rate = (2 * v * Math.sin(alpha)) / Math.sqrt(gx * gx + gz * gz);
-    const maxRate = Math.min(0.35, (this.spec.maxLateralAccel * 0.6) / v);
+    const maxRate = Math.min(0.35, (this.spec.maxLateralAccel * 0.85) / v);
     return Math.max(-maxRate, Math.min(maxRate, rate));
   }
 
@@ -890,8 +902,10 @@ export class Vehicle {
     // Przy dużym przechyle koła nie sięgają podłoża: ich siły wygasają, a kontakt przejmuje karoseria (stepHull).
     const gate = clamp01((u.y - WHEELS_OFF) / (WHEELS_FULL - WHEELS_OFF));
     const grip = this.spec.grip;
-    let contact = false;
-    for (const w of b.wheels) {
+    const n = b.wheels.length;
+    // Najpierw ściśnięcie każdego zawieszenia, potem stabilizatory (potrzebują obu kół osi), na końcu siły.
+    for (let i = 0; i < n; i++) {
+      const w = b.wheels[i]!;
       const mount = rotate(b.q, { x: w.def.x, y: 0, z: w.def.z });
       const m = add(b.pos, mount);
       const g = ground.sample(m.x, m.z, m.y);
@@ -899,23 +913,43 @@ export class Vehicle {
       const ell = (m.y - g.y) / uy;
       const vc = Math.max(-MAX_WHEEL_SPEED, Math.min(MAX_WHEEL_SPEED, (w.ellPrev - ell) / h));
       w.ellPrev = ell;
-      let load = 0;
-      if (gate > 0 && ell <= w.lMax) {
-        // Ściśnięcie ma twardy kres: mocowanie pod ziemią (teren, przewrócone auto) nie daje nieskończonej siły.
-        const x = Math.min(w.lFree - ell, w.compMax + BUMP_OVERRUN);
-        let f = w.k * x + (vc > 0 ? w.cComp : w.cReb) * vc;
-        if (x > w.compMax) f += w.kBump * (x - w.compMax);
-        // Zawieszenie tylko pcha w górę; ciągnąć nie może, więc przy rozciągnięciu koło puszcza.
-        load = Math.max(0, f) * gate;
-      }
-      w.load = load;
       w.surface = g.surface;
+      MOUNTS[i] = mount;
+      ELLS[i] = ell;
+      // Ściśnięcie ma twardy kres: mocowanie pod ziemią (teren, przewrócone auto) nie daje nieskończonej siły.
+      const x = Math.min(w.lFree - ell, w.compMax + BUMP_OVERRUN);
+      COMP[i] = gate > 0 && ell <= w.lMax ? x : NaN;
+      let f = w.k * x + (vc > 0 ? w.cComp : w.cReb) * vc;
+      if (x > w.compMax) f += w.kBump * (x - w.compMax);
+      FORCE[i] = f;
+    }
+    // Stabilizator: para kół jednej osi (w wheelsFor: i to koło lewe, i + 2 prawe tej samej osi). Sztywniejszy przód przenosi
+    // w zakręcie więcej obciążenia na zewnętrzne przednie koło, przód traci przyczepność pierwszy
+    // i auto przy granicy jest lekko podsterowne zamiast wpadać w obrót.
+    const roll = tractor ? this.spec.antiRoll : undefined;
+    if (roll && b.wheels.length === 4) {
+      for (let i = 0; i < 2; i++) {
+        if (Number.isNaN(COMP[i]!) || Number.isNaN(COMP[i + 2]!)) continue;
+        const w = b.wheels[i]!;
+        const k = (w.def.steer ? roll[0] : roll[1]) * w.k;
+        const t = k * (COMP[i]! - COMP[i + 2]!);
+        FORCE[i]! += t;
+        FORCE[i + 2]! -= t;
+      }
+    }
+    let contact = false;
+    for (let i = 0; i < n; i++) {
+      const w = b.wheels[i]!;
+      // Zawieszenie tylko pcha w górę; ciągnąć nie może, więc przy rozciągnięciu koło puszcza.
+      const load = Number.isNaN(COMP[i]!) ? 0 : Math.max(0, FORCE[i]!) * gate;
+      w.load = load;
       if (load > 0) {
         contact = true;
+        const mount = MOUNTS[i]!;
         const susp = scale(u, load);
         b.force = add(b.force, susp);
         b.torque = add(b.torque, cross(mount, susp));
-        this.tireStep(b, w, h, m, ell, grip);
+        this.tireStep(b, w, h, add(b.pos, mount), ELLS[i]!, grip);
       } else {
         // W powietrzu koło swobodnie się kręci: tylko napęd i hamulec zmieniają jego obroty.
         const bw = brakeStep(w.omega, w.brakeTorque + w.handTorque);

@@ -1,7 +1,7 @@
 import { smoothstep } from '../core/math';
 import { CHUNK_SIZE, LOD_RESOLUTION } from './constants';
 import { junctionShape } from './junctionGeometry';
-import { inTunnel, onDeck, ROAD_SPECS, widthFactor, type RoadEdge, type RoadKind, type RoadNetwork } from './roads';
+import { DIRT_HALF_WIDTH, inTunnel, onDeck, ROAD_SPECS, samplePoint, widthFactor, type RoadEdge, type RoadKind, type RoadNetwork } from './roads';
 import type { Yard } from './settlements';
 
 /** Skarpa wokół wyrównanego placu zakładu (m). */
@@ -59,6 +59,8 @@ export interface RoadHit {
   tunnel: boolean;
   /** Droga gruntowa (polny albo leśny dojazd). */
   dirt: boolean;
+  /** Punkt leży w kałuży na drodze gruntowej. */
+  puddle: boolean;
 }
 
 /**
@@ -85,6 +87,8 @@ export class RoadField {
   private readonly fillY: number[] = [];
   private readonly fillE: number[] = [];
   private nextRoadId = 0;
+  /** Kałuże w obszarze: środek x, z, kierunek osi tx, tz, połowa długości i szerokości. */
+  private readonly puddles: number[] = [];
   private readonly buckets: number[][];
   private readonly nb: number;
 
@@ -108,10 +112,20 @@ export class RoadField {
         for (const n of [e.a, e.b]) if (Number.isFinite(n.i) && roads.junctionRadius(n.i, n.j) > 0) pads.set(`${n.i},${n.j}`, n);
       }
 
+      // Teren kształtuje klasa drogi (ROAD_SPECS), także pod wąską gruntówką: ma ona szersze, trawiaste
+      // pobocze, a grubsza siatka dalszych LOD nie wystaje nad jezdnię. Węższą nawierzchnię uwzględnia pick.
       const spec = ROAD_SPECS[e.kind];
-      const inner = spec.halfWidth + spec.flatMargin;
+      const hw = spec.halfWidth;
+      const inner = hw + spec.flatMargin;
       const outer = inner + spec.embankment;
       if (e.maxX + outer < x0 || e.minX - outer > x1 || e.maxZ + outer < z0 || e.minZ - outer > z1) continue;
+      for (const p of e.puddles ?? []) {
+        const q = samplePoint(e, p.s);
+        const r = p.half + p.width;
+        const cx = q.x - q.tz * p.offset;
+        const cz = q.z + q.tx * p.offset;
+        if (cx + r >= x0 && cx - r <= x1 && cz + r >= z0 && cz - r <= z1) this.puddles.push(cx, cz, q.tx, q.tz, p.half, p.width);
+      }
       // Bariera kończy się tam, gdzie geometria przycina jezdnię przy placu.
       const { trimA, trimB } = e;
       const id = this.nextRoadId++;
@@ -124,7 +138,7 @@ export class RoadField {
         const barrier = e.kind === 'highway' && wf === 1 && e.ss[k + 1]! > trimA && e.ss[k]! < trimB;
         // 1: płyta mostu, 2: tunel (teren nad drogą zostaje nietknięty).
         const deck = inTunnel(e, mid) ? 2 : onDeck(e, mid) ? 1 : 0;
-        const half = spec.halfWidth * wf;
+        const half = hw * wf;
         // Odcinek tuż przed tunelem nie spłaszcza terenu za swoim końcem (w głębi góry, w tunelu).
         // (Wszystkie odcinki, których wpływ sięga za portal: zasięg nasypu i rdzenia.)
         let endMask = 0;
@@ -137,7 +151,7 @@ export class RoadField {
         }
         // Flaga: 1 bariera w pasie rozdziału, 2 droga gruntowa.
         const flag = barrier ? 1 : e.surface === 'dirt' ? 2 : 0;
-        this.add(e.xs[k]!, e.zs[k]!, e.xs[k + 1]!, e.zs[k + 1]!, e.ys[k]!, e.ys[k + 1]!, inner - spec.halfWidth + half, outer - spec.halfWidth + half, half, KIND_CODE[e.kind], flag, id, deck, endMask);
+        this.add(e.xs[k]!, e.zs[k]!, e.xs[k + 1]!, e.zs[k + 1]!, e.ys[k]!, e.ys[k + 1]!, inner - hw + half, outer - hw + half, half, KIND_CODE[e.kind], flag, id, deck, endMask);
       }
     }
     for (const y of yards) this.addYard(y);
@@ -307,6 +321,19 @@ export class RoadField {
     return h;
   }
 
+  /** Czy punkt leży w którejś kałuży (elipsa wzdłuż osi drogi). */
+  private inPuddle(x: number, z: number): boolean {
+    const p = this.puddles;
+    for (let i = 0; i < p.length; i += 6) {
+      const dx = x - p[i]!;
+      const dz = z - p[i + 1]!;
+      const a = (dx * p[i + 2]! + dz * p[i + 3]!) / p[i + 4]!;
+      const b = (dz * p[i + 2]! - dx * p[i + 3]!) / p[i + 5]!;
+      if (a * a + b * b <= 1) return true;
+    }
+    return false;
+  }
+
   private bucketAt(x: number, z: number): number[] {
     return this.buckets[this.bucketOf(z - this.z0) * this.nb + this.bucketOf(x - this.x0)]!;
   }
@@ -345,7 +372,8 @@ export class RoadField {
         const ry = s[o + 4]! + (s[o + 5]! - s[o + 4]!) * t;
         if (ry - level > LEVEL_UP || level - ry > LEVEL_DOWN) continue;
       }
-      const inside = s[o + 8]! - d;
+      // Nawierzchnia gruntówki jest węższa niż pas, który droga spłaszcza.
+      const inside = (s[o + 10]! === 2 ? Math.min(s[o + 8]!, DIRT_HALF_WIDTH) : s[o + 8]!) - d;
       if (inside > bestInside) {
         best = o;
         bestInside = inside;
@@ -364,12 +392,13 @@ export class RoadField {
       tx: bestLen > 0 ? (s[best + 2]! - s[best]!) / bestLen : 0,
       tz: bestLen > 0 ? (s[best + 3]! - s[best + 1]!) / bestLen : 0,
       y: s[best + 4]! + (s[best + 5]! - s[best + 4]!) * bestT,
-      halfWidth: s[best + 8]!,
+      halfWidth: s[best + 10]! === 2 ? Math.min(s[best + 8]!, DIRT_HALF_WIDTH) : s[best + 8]!,
       barrier: s[best + 10]! === 1,
       // W tunelu, jak na moście, po obu stronach jezdni są ściany.
       deck: s[best + 12]! >= 1,
       tunnel: s[best + 12]! === 2,
       dirt: s[best + 10]! === 2,
+      puddle: s[best + 10]! === 2 && this.inPuddle(x, z),
     };
   }
 }

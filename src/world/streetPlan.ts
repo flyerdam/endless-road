@@ -1,7 +1,7 @@
 import { hashN, toUnitFloat } from '../core/hash';
 import type { Noise2D } from '../core/noise';
 import { MIN_ROAD_Y, type RegionNode, type SettlementTier } from './regions';
-import { limitGrade, onDeck, ROAD_SPECS, sampleHermite, smooth, type RoadEdge } from './roads';
+import { limitGrade, onDeck, halfWidthOf, ROAD_SPECS, sampleHermite, smooth, type RoadEdge } from './roads';
 import { WATER_LEVEL, type Terrain } from './terrain';
 
 /**
@@ -328,7 +328,7 @@ export function planStreets(o: StreetPlanOptions): StreetPlan {
   };
   const addOnRoad = (e: RoadEdge, s: number): number => {
     const [x, z] = pointOn(e, s);
-    verts.push({ x, z, y: roadY(e, s), host: e, hostHalf: ROAD_SPECS[e.kind].halfWidth, hs: s });
+    verts.push({ x, z, y: roadY(e, s), host: e, hostHalf: halfWidthOf(e), hs: s });
     return verts.length - 1;
   };
   const length = (a: number, b: number) => dist(verts[a]!.x, verts[a]!.z, verts[b]!.x, verts[b]!.z);
@@ -409,7 +409,7 @@ export function planStreets(o: StreetPlanOptions): StreetPlan {
     const atB = Math.abs(e.xs[e.count - 1]! - o.x) < 1 && Math.abs(e.zs[e.count - 1]! - o.z) < 1;
     if (!atA && !atB) continue;
     const trim = atA ? e.trimA : e.length - e.trimB;
-    spines.push({ e, fromA: atA, d0: trim + PLAZA_KEEP_OUT + 4, d1: Math.min(R * 1.25, e.length * 0.45), half: ROAD_SPECS[e.kind].halfWidth });
+    spines.push({ e, fromA: atA, d0: trim + PLAZA_KEEP_OUT + 4, d1: Math.min(R * 1.25, e.length * 0.45), half: halfWidthOf(e) });
   }
   spines.sort((p, q) => (p.e.kind === q.e.kind ? 0 : p.e.kind === 'national' ? -1 : 1) || (p.e.id < q.e.id ? -1 : p.e.id > q.e.id ? 1 : 0));
   /** Punkt kręgosłupa d m od węzła: położenie, s na drodze i kierunek od węzła. */

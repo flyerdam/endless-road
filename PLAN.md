@@ -502,6 +502,14 @@ Kolejność: 2.1 i 2.2 (widać od razu na mapie), 2.3, 2.4, 2.5, 2.6, potem 2.7.
 - Cruise liczy krzywiznę od stycznej drogi, nie od kursu auta: znoszenie motocykla nie jest brane za zakręt (wcześniej hamował w pochyleniu i się przewracał).
 - Efekty: dym i kurz emituje każde koło z własnego poślizgu (`Vehicle.wheelViews`), ślady opon (`skidMarks.ts`) to wstęgi czworokątów w buforze cyklicznym względem kotwicy (odporne na floating origin). Kamera patrzy na środek pojazdu.
 
+**Stan (4.12.2026): gruntówki w skali, kałuże, prowadzenie, silniki z dźwiękiem, fastback i motocykl ADV (generator v14).**
+- Gruntówka ma własną szerokość nawierzchni (`DIRT_HALF_WIDTH` 2,2 m, `halfWidthOf` w `roads.ts`), jest cała brązowa z ledwie ciemniejszymi koleinami pod rozstawem kół. Teren nadal spłaszcza pas klasy drogi (`ROAD_SPECS`), więc po bokach zostaje trawiaste pobocze, a dalsze LOD nie wystają nad jezdnię; węższą nawierzchnię uwzględnia `RoadField.pick` (fizyka). Trasowanie i profil tras liczone jak w v13, docięcie wylotów od widocznej nawierzchni.
+- Kałuże (`world/puddles.ts`): co ok. 150 m na płaskim odcinku trasy, z seeda trasy; elipsa wody z mokrą obwódką w geometrii dróg, pod kołem nawierzchnia `puddle` (śliska, hamuje, bryzga zamiast kurzu).
+- Skręt: limit kąta to przyspieszenie boczne plus zapas `steerMargin` (ok. 6°), żeby przy dużej prędkości dało się dojść do szczytu przyczepności przednich opon. Wcześniej przód nigdy nie dochodził do szczytu, więc auto było „tępe”, a granicę wyznaczał tył (nadsterowność). Stabilizatory (`antiRoll`, przód sztywniejszy) dają na granicy lekką podsterowność zamiast obrotu.
+- Silniki: krzywe z „płaskim stołem” momentu (turbo), turbo z opóźnieniem doładowania (`TurboSpec`, `Powertrain.boost`), ruszanie na obrotach powyżej progu doładowania. Auto: R4 2.0 turbo, RWD (pełny gaz z miejsca zrywa przyczepność); terenówka 4×4 i tir: R6 turbodiesel; motocykl ADV: V2 90°; nowy fastback (klawisz 6): V8 5.0 z wałem krzyżowym, RWD. Kontrola trakcji tylko w aucie debug.
+- Dźwięk silnika (`audio/engineSynth.ts` w AudioWorklecie): z prawdziwych obrotów, przepustnicy i doładowania; każdy zapłon wg kolejności dla układu cylindrów pobudza rezonatory kolektora swojego banku (V8: nierówne odstępy na bank → bulgot), diesel dokłada stukot spalania, turbo gwizd turbiny, szum sprężarki i syk / trzepot upustu, na ograniczniku wypadają zapłony.
+- R wraca na najbliższą drogę dowolnego rodzaju (`roadsAround`), na gruntówce środkiem jezdni.
+
 **Gotowe gdy:** co kilkadziesiąt km jest duże miasto z ulicami, osiedlami i strefą przemysłową. Drogi krajowe kluczą w górach. Na autostradzie nie ma żadnego skrzyżowania w poziomie. Każde skrzyżowanie drogi krajowej ma pełną geometrię.
 
 ### Etap 3 — Planowanie trasy

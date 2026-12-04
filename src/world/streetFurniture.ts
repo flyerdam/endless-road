@@ -1,6 +1,6 @@
 import { hashN, toUnitFloat } from '../core/hash';
 import type { MeshBuilder } from './meshBuilder';
-import { ROAD_SPECS, type RoadEdge } from './roads';
+import { halfWidthOf, type RoadEdge } from './roads';
 import { pointAt, YARD_GATE, type Settlement, type Yard } from './settlements';
 import type { MarketKind } from './streetPlan';
 import type { Rgb } from './terrainColors';
@@ -47,7 +47,7 @@ export function emitSidewalks(mb: MeshBuilder, world: World, settlements: readon
     if (s.maxX < x0 || s.minX > x0 + size || s.maxZ < z0 || s.minZ > z0 + size) continue;
     for (const r of sidewalkRanges(s)) {
       const e = r.edge;
-      const half = ROAD_SPECS[e.kind].halfWidth;
+      const half = halfWidthOf(e);
       if (e.maxX + half + 3 < x0 || e.minX - half - 3 > x0 + size || e.maxZ + half + 3 < z0 || e.minZ - half - 3 > z0 + size) continue;
       for (let k = 0; k + 1 < e.count; k++) {
         if (e.ss[k + 1]! < r.s0 || e.ss[k]! > r.s1) continue;
@@ -94,7 +94,7 @@ export function emitBusStops(mb: MeshBuilder, world: World, s: Settlement, x0: n
   if (!isUrban(s)) return;
   s.frontages.forEach((f, idx) => {
     if (f.edge.kind !== 'national' && f.edge.kind !== 'regional') return;
-    const half = ROAD_SPECS[f.edge.kind].halfWidth;
+    const half = halfWidthOf(f.edge);
     const len = f.s1 - f.s0;
     if (len < 80) return;
     const roll = toUnitFloat(hashN(s.seed, idx, 41));

@@ -5,7 +5,7 @@ import { GENERATOR_VERSION } from './core/version';
 import { DriveControls } from './input/driveControls';
 import { TouchControls, prefersTouch } from './input/touchControls';
 import { addNightGlow, Atmosphere } from './render/atmosphere';
-import { CarModel, OffroadModel } from './render/carModel';
+import { CarModel, FastbackModel, OffroadModel } from './render/carModel';
 import { ChaseCamera } from './render/chaseCamera';
 import { FlyCamera } from './render/flyCamera';
 import { DirectionSignLayer } from './render/directionSignLayer';
@@ -26,7 +26,7 @@ import { Cruise } from './vehicle/cruise';
 import { worldGround, type Ground } from './vehicle/ground';
 import { junctionExitPose, nearestRoadPose, spawnPose, type Pose } from './vehicle/placement';
 import { RouteTracker } from './vehicle/route';
-import { SURFACES, VEHICLES, type VehicleSpec } from './vehicle/specs';
+import { FASTBACK, SURFACES, VEHICLES, type VehicleSpec } from './vehicle/specs';
 import { NO_INPUT, Vehicle } from './vehicle/vehicle';
 import { CHUNK_SIZE, REGION_SIZE } from './world/constants';
 import { placeAt, settlementLabel, type Settlement } from './world/settlements';
@@ -195,6 +195,7 @@ function modelFor(spec: VehicleSpec): VehicleModel {
   if (spec.wheels === 2) return new MotorcycleModel();
   if (spec.trailer) return new TruckModel();
   if (spec.offroad) return new OffroadModel();
+  if (spec === FASTBACK) return new FastbackModel();
   return new CarModel();
 }
 
@@ -501,6 +502,7 @@ function command(code: string) {
     case 'Digit3':
     case 'Digit4':
     case 'Digit5':
+    case 'Digit6':
       if (mode === 'drive') switchVehicle(Number(code.slice(5)) - 1);
       break;
     case 'KeyX':
@@ -692,6 +694,7 @@ renderer.setAnimationLoop((now: number) => {
     surface: car.surface,
     night: atmosphere.light.night,
     skid: mode === 'drive' && !paused ? car.skid : 0,
+    engine: mode === 'drive' && !paused ? car.engineSound : null,
   });
 
   const snap = 64;

@@ -3,8 +3,9 @@ import { hashN, hashString, subSeed } from '../core/hash';
 import { Rng } from '../core/prng';
 import { REGION_SIZE } from './constants';
 import { MIN_ROAD_Y, type RegionNode } from './regions';
-import { clampGrade, inTunnel, onDeck, ROAD_SPECS, sampleHermite, SAMPLE_SPACING, smooth, type RoadEdge, type RoadNetwork } from './roads';
+import { clampGrade, inTunnel, onDeck, halfWidthOf, ROAD_SPECS, sampleHermite, SAMPLE_SPACING, smooth, type RoadEdge, type RoadNetwork } from './roads';
 import { pointAt, type Settlement, type SettlementLayer } from './settlements';
+import { placePuddles } from './puddles';
 import { routeLattice } from './trailRouting';
 import { WATER_LEVEL, type Terrain } from './terrain';
 
@@ -451,7 +452,7 @@ export class TrailLayer {
     const hosts: Anchor[] = [];
     const sorted = [...edges.values()].sort(byId);
     for (const e of sorted) {
-      const half = ROAD_SPECS[e.kind].halfWidth;
+      const half = halfWidthOf(e);
       const own = cell.obstacles.add(e, half + ROAD_CLEARANCE, half + 1);
       if (e.kind === 'regional' || e.kind === 'national') hosts.push({ edge: e, own });
     }
@@ -845,7 +846,10 @@ export class TrailLayer {
   private grow(cell: Cell, host: Anchor, s: number, side: number, rng: Rng, id: string, opts: GrowOptions): RoadEdge | null {
     if (onDeck(host.edge, s) || inTunnel(host.edge, s)) return null;
     const own = host.own;
+    // Trasowanie i profil liczymy od pasa, który droga zajmuje w terenie (klasa drogi), a docięcie
+    // wylotu od widocznej nawierzchni (gruntówka jest węższa).
     const hostHalf = ROAD_SPECS[host.edge.kind].halfWidth;
+    const hostSurface = halfWidthOf(host.edge);
     const p = pointAt(host.edge, s);
     // Prawa normalna osi to (−tz, tx); trasa wjeżdża w las z pobocza.
     const off = (hostHalf + 1.5) * side;
@@ -875,6 +879,7 @@ export class TrailLayer {
     const target = opts.target;
     const tq = target ? pointAt(target.edge, target.s) : null;
     const targetHalf = target ? ROAD_SPECS[target.edge.kind].halfWidth : 0;
+    const targetSurface = target ? halfWidthOf(target.edge) : 0;
     let gx = sx;
     let gz = sz;
     if (target && tq) {
@@ -999,10 +1004,11 @@ export class TrailLayer {
       routes: [],
       deckA: 0,
       deckB: Infinity,
-      trimA: hostHalf,
-      trimB: arrived ? length - targetHalf : len,
-      capA: { edge: host.edge, half: hostHalf },
-      ...(arrived && target ? { capB: { edge: target.edge, half: targetHalf } } : {}),
+      trimA: hostSurface,
+      trimB: arrived ? length - targetSurface : len,
+      capA: { edge: host.edge, half: hostSurface },
+      ...(arrived && target ? { capB: { edge: target.edge, half: targetSurface } } : {}),
+      puddles: placePuddles(hashN(this.seed, hashString(id), 0x9d1e), ss, ys, hostSurface, arrived ? length - targetSurface : len),
       xs,
       zs,
       ys,

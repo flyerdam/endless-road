@@ -1,7 +1,7 @@
 import { hash3, toUnitFloat } from '../core/hash';
 import { Rng } from '../core/prng';
 import type { MeshBuilder } from './meshBuilder';
-import { ROAD_SPECS } from './roads';
+import { halfWidthOf } from './roads';
 import { pointAt, YARD_GATE, type Frontage, type Settlement, type Yard } from './settlements';
 import { WATER_LEVEL } from './terrain';
 import type { Rgb } from './terrainColors';
@@ -245,7 +245,7 @@ function pick(zone: Zone, s: Settlement, rng: Rng, churchOk: boolean, nearMarket
 
 function placeAlong(ctx: Ctx, s: Settlement, f: Frontage, side: number, churches: number): number {
   const { rng } = ctx;
-  const hw = ROAD_SPECS[f.edge.kind].halfWidth;
+  const hw = halfWidthOf(f.edge);
   let sv = f.s0 + rng.range(0, 8);
   while (sv < f.s1) {
     const p = pointAt(f.edge, sv);
@@ -882,7 +882,7 @@ function computeLamps(world: World, s: Settlement): Lamp[] {
   for (const f of s.frontages) {
     // Przy polnych drogach nie ma latarni.
     if (f.edge.surface === 'dirt') continue;
-    const hw = ROAD_SPECS[f.edge.kind].halfWidth;
+    const hw = halfWidthOf(f.edge);
     let side = 1;
     for (let sv = f.s0 + 10; sv < f.s1; sv += 32) {
       side = -side;

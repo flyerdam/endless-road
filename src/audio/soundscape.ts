@@ -1,4 +1,7 @@
 import type { SurfaceKind, VehicleSpec } from '../vehicle/specs';
+import { engineVoice, type EngineState } from './engineSynth';
+import type { EngineMessage } from './engineWorklet';
+import workletUrl from './engineWorklet.ts?worker&url';
 
 /** Stan jazdy, z którego powstaje dźwięk. */
 export interface SoundState {
@@ -10,19 +13,13 @@ export interface SoundState {
   night: number;
   /** Poślizg kół 0–1 (pisk opon na asfalcie). */
   skid?: number;
+  /** Silnik: obroty, przepustnica, doładowanie, ogranicznik; null, gdy silnik nie gra (lot, pauza). */
+  engine: EngineState | null;
 }
 
-/** Brzmienie silnika: częstotliwość na biegu jałowym i przy maksymalnych obrotach (Hz). */
-const ENGINE: Record<string, { idle: number; top: number; gear: number; wave: OscillatorType }> = {
-  auto: { idle: 32, top: 110, gear: 28, wave: 'sawtooth' },
-  motocykl: { idle: 48, top: 190, gear: 32, wave: 'square' },
-  tir: { idle: 22, top: 62, gear: 16, wave: 'sawtooth' },
-  terenówka: { idle: 26, top: 92, gear: 24, wave: 'sawtooth' },
-};
-
 /**
- * Dźwięk syntezowany w Web Audio (bez plików): silnik zależny od obrotów
- * (z prostymi biegami), szum opon zależny od nawierzchni, wiatr rosnący
+ * Dźwięk syntezowany w Web Audio (bez plików): silnik z prawdziwych obrotów
+ * i kolejności zapłonu (AudioWorklet, engineSynth.ts), szum opon zależny od nawierzchni, wiatr rosnący
  * z prędkością i tło: ptaki za dnia, świerszcze nocą. Kontekst audio
  * powstaje dopiero po pierwszej interakcji (wymóg przeglądarek).
  */
@@ -30,9 +27,8 @@ export class Soundscape {
   muted = false;
   private ctx: AudioContext | null = null;
   private master!: GainNode;
-  private engineA!: OscillatorNode;
-  private engineB!: OscillatorNode;
-  private engineFilter!: BiquadFilterNode;
+  private engine: AudioWorkletNode | null = null;
+  private engineSpec: VehicleSpec | null = null;
   private engineGain!: GainNode;
   private rollFilter!: BiquadFilterNode;
   private squealGain!: GainNode;
@@ -55,20 +51,20 @@ export class Soundscape {
     this.master.gain.value = this.muted ? 0 : 0.6;
     this.master.connect(ctx.destination);
 
-    // Silnik: dwa lekko rozstrojone oscylatory przez filtr dolnoprzepustowy.
-    this.engineFilter = ctx.createBiquadFilter();
-    this.engineFilter.type = 'lowpass';
-    this.engineFilter.Q.value = 2;
+    // Silnik: syntezator w wątku audio; moduł ładuje się asynchronicznie (do tego czasu cisza).
     this.engineGain = ctx.createGain();
     this.engineGain.gain.value = 0;
-    this.engineFilter.connect(this.engineGain).connect(this.master);
-    this.engineA = ctx.createOscillator();
-    this.engineB = ctx.createOscillator();
-    this.engineB.detune.value = 9;
-    this.engineA.connect(this.engineFilter);
-    this.engineB.connect(this.engineFilter);
-    this.engineA.start();
-    this.engineB.start();
+    this.engineGain.connect(this.master);
+    void ctx.audioWorklet
+      ?.addModule(workletUrl)
+      .then(() => {
+        this.engine = new AudioWorkletNode(ctx, 'engine-synth', { outputChannelCount: [1] });
+        this.engine.connect(this.engineGain);
+        this.engineSpec = null;
+      })
+      .catch(() => {
+        // Bez AudioWorklet (stara przeglądarka): gra bez dźwięku silnika.
+      });
 
     const noise = this.noiseBuffer(ctx);
     // Opony: szum pasmowy (asfalt) albo niski i głośniejszy (trawa).
@@ -136,21 +132,19 @@ export class Soundscape {
     const ctx = this.ctx;
     if (!ctx) return;
     const t = ctx.currentTime;
-    const tone = ENGINE[state.spec.name] ?? ENGINE.auto!;
     const v = Math.abs(state.speed);
 
-    // Proste biegi: obroty rosną w obrębie biegu i spadają po zmianie.
-    const gearSpan = tone.gear / 3.6;
-    const gear = Math.floor(v / gearSpan);
-    const inGear = (v - gear * gearSpan) / gearSpan;
-    const rpm = v < 0.5 ? 0 : Math.min(1, 0.25 + inGear * 0.6 + Math.min(gear, 6) * 0.03);
-    const freq = tone.idle + (tone.top - tone.idle) * rpm;
-    this.engineA.type = tone.wave;
-    this.engineB.type = tone.wave;
-    this.engineA.frequency.setTargetAtTime(freq, t, 0.06);
-    this.engineB.frequency.setTargetAtTime(freq * 0.5, t, 0.06);
-    this.engineFilter.frequency.setTargetAtTime(220 + 900 * state.throttle + 500 * rpm, t, 0.08);
-    this.engineGain.gain.setTargetAtTime(0.05 + 0.07 * state.throttle + 0.04 * rpm, t, 0.1);
+    if (this.engine) {
+      const port = this.engine.port;
+      const send = (m: EngineMessage) => port.postMessage(m);
+      if (this.engineSpec !== state.spec) {
+        this.engineSpec = state.spec;
+        send({ voice: engineVoice(state.spec.engine) });
+      }
+      if (state.engine) send({ state: state.engine });
+      const load = state.engine ? state.engine.throttle : 0;
+      this.engineGain.gain.setTargetAtTime(state.engine ? 0.22 + 0.16 * load : 0, t, 0.12);
+    }
 
     const speedFactor = Math.min(1, v / 40);
     const grass = state.surface !== 'asphalt';

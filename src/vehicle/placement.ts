@@ -1,7 +1,7 @@
 import { REGION_SIZE } from '../world/constants';
-import { LANE_OFFSETS } from '../world/roadProfile';
 import { inTunnel, onDeck, SAMPLE_SPACING, type RoadEdge } from '../world/roads';
 import type { World } from '../world/world';
+import { cruiseLane } from './cruise';
 import { forwardOf, yawOf } from './vehicle';
 
 /** Miejsce i kierunek, w którym stawiamy pojazd. */
@@ -31,14 +31,13 @@ export function poseOnEdge(world: World, e: RoadEdge, k: number, dir: 1 | -1): P
   const len = Math.sqrt(tx * tx + tz * tz) || 1;
   tx = (tx / len) * dir;
   tz = (tz / len) * dir;
-  const lanes = LANE_OFFSETS[e.kind];
-  const lane = lanes[lanes.length - 1]!;
+  const lane = cruiseLane(e);
   // Ruch prawostronny: pas po prawej od kierunku jazdy, prawa normalna to (−tz, tx).
   return { x: e.xs[k]! - tz * lane, z: e.zs[k]! + tx * lane, yaw: yawOf(tx, tz) };
 }
 
 /**
- * Najbliższe miejsce na drodze. Jeśli podano yaw, jedziemy w tę stronę
+ * Najbliższe miejsce na drodze (dowolnej, także gruntowej). Jeśli podano yaw, jedziemy w tę stronę
  * drogi, która jest bliższa temu kierunkowi.
  */
 export function nearestRoadPose(world: World, x: number, z: number, yaw?: number): Pose | null {
@@ -47,7 +46,8 @@ export function nearestRoadPose(world: World, x: number, z: number, yaw?: number
   let best: RoadEdge | null = null;
   let bestK = 0;
   let bestD = Infinity;
-  for (const e of world.roads.edgesAround(I, J)) {
+  // Wszystkie drogi okolicy: sieć, ulice osad i trasy terenowe (reset wraca na najbliższą, także gruntową).
+  for (const e of world.roadsAround(I, J)) {
     if (e.maxX < x - bestD || e.minX > x + bestD || e.maxZ < z - bestD || e.minZ > z + bestD) continue;
     for (let k = 0; k < e.count; k++) {
       const dx = e.xs[k]! - x;

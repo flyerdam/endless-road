@@ -61,11 +61,27 @@ export function frictionTorque(e: EngineSpec, rpm: number): number {
 /**
  * Moment netto silnika (N·m) przy obrotach rpm i położeniu przepustnicy 0…1.
  * Na ograniczniku paliwo jest odcinane, więc zostaje sam opór. drag (0…1) skaluje hamowanie silnikiem.
+ * boost (0…1): doładowanie turbo; bez pełnego doładowania silnik ma tylko część momentu.
  */
-export function engineTorque(e: EngineSpec, rpm: number, throttle: number, drag = 1): number {
+export function engineTorque(e: EngineSpec, rpm: number, throttle: number, drag = 1, boost = 1): number {
   const fuel = clamp((e.redlineRpm + 40 - rpm) / 120, 0, 1);
   const open = throttle * fuel;
-  return fullThrottleTorque(e, rpm) * open - frictionTorque(e, rpm) * (1 - open) * drag;
+  const charge = e.turbo ? 1 - e.turbo.share * (1 - clamp(boost, 0, 1)) : 1;
+  return fullThrottleTorque(e, rpm) * charge * open - frictionTorque(e, rpm) * (1 - open) * drag;
+}
+
+/**
+ * Obroty, które przy pełnym gazie trzyma sprzęgło przy ruszaniu: w zakresie mocnego momentu,
+ * a w silniku turbo powyżej progu doładowania (inaczej auto rusza „na pustej” turbinie).
+ */
+export function launchRpm(e: EngineSpec): number {
+  return Math.max(e.peakRpm * 0.7, e.idleRpm * 2.2, e.turbo ? e.turbo.spoolRpm * 1.1 : 0);
+}
+
+/** Doładowanie, do którego dąży turbo przy obrotach rpm i gazie throttle (0…1). */
+export function boostTarget(e: EngineSpec, rpm: number, throttle: number): number {
+  if (!e.turbo) return 0;
+  return clamp(throttle, 0, 1) * clamp((rpm - e.idleRpm) / (e.turbo.spoolRpm - e.idleRpm), 0, 1);
 }
 
 export interface PowertrainInput {
@@ -107,6 +123,8 @@ export class Powertrain {
   throttle = 0;
   /** Silnik pracuje na ograniczniku obrotów (odcięte paliwo). */
   limiter = false;
+  /** Doładowanie turbo 0…1 (0 bez turbo); narasta z opóźnieniem (turbo lag). */
+  boost = 0;
   /** Zostało czasu zmiany biegu (s); 0 = bieg wrzucony. */
   private shiftLeft = 0;
   private shiftTarget = 0;
@@ -124,6 +142,7 @@ export class Powertrain {
     this.rpm = this.engine.idleRpm;
     this.throttle = 0;
     this.limiter = false;
+    this.boost = 0;
   }
 
   /** Trwa zmiana biegu. */
@@ -180,17 +199,23 @@ export class Powertrain {
     // Kontrola trakcji i ogranicznik wheelie tną moment przy źródle (jak odcięcie zapłonu), więc silnik nie wyrywa się na obroty.
     const tmax = input.maxWheelTorque === undefined ? Infinity : Math.max(0, input.maxWheelTorque) / (ratio * e.efficiency);
     const drag = 1 - ENGINE_BRAKE_FADE * clamp(input.brake ?? 0, 0, 1);
-    const torque = Math.min(engineTorque(e, this.rpm, this.throttle, drag), tmax);
+    if (e.turbo) {
+      const target = boostTarget(e, this.rpm, this.throttle);
+      const tau = target > this.boost ? e.turbo.lag : e.turbo.lag * 0.3;
+      this.boost += (target - this.boost) * Math.min(1, dt / tau);
+    }
+    const torque = Math.min(engineTorque(e, this.rpm, this.throttle, drag, this.boost), tmax);
     this.limiter = this.rpm > e.redlineRpm;
 
     // Nośność sprzęgła. Przy ruszaniu (silnik szybszy od kół, wolne koła) regulator trzyma obroty
     // zależnie od gazu: nośność = moment silnika plus korekta obrotów, więc silnik nie ginie w chwili zamknięcia.
     const full = CLUTCH_CAPACITY * e.peakTorque * shiftClutch;
     let capacity = full;
-    if (shiftClutch >= 1 && this.omega > omegaIn + 8 && rpmIn < e.peakRpm * 0.9) {
-      const want = idle + (e.peakRpm * 0.7 - idle) * Math.pow(clamp(input.throttle, 0, 1), 1.2);
+    const launch = launchRpm(e);
+    if (shiftClutch >= 1 && this.omega > omegaIn + 8 && rpmIn < launch * 1.3) {
+      const want = idle + (launch - idle) * Math.pow(clamp(input.throttle, 0, 1), 1.2);
       // Moment kierowcy (bez regulatora biegu jałowego): przy puszczonym gazie sprzęgło nic nie przenosi, więc auto nie pełza.
-      const driver = engineTorque(e, this.rpm, input.throttle * lift);
+      const driver = engineTorque(e, this.rpm, input.throttle * lift, 1, this.boost);
       capacity = clamp(driver + (e.inertia / LAUNCH_RESPONSE) * (this.omega - want * RPM), 0, full);
     }
     // Zamknąć sprzęgło można, gdy koła kręcą silnikiem nie wolniej niż na biegu jałowym.

@@ -28,7 +28,7 @@ Gra działa pod adresem `http://localhost:5173`.
 
 - **W/S lub ↑/↓**: gaz i hamulec (po zatrzymaniu S cofa) · **A/D lub ←/→**: skręt · **spacja**: ręczny
 - **C**: tryb cruise. Auto jedzie samo prawym pasem i zwalnia przed zakrętami i w miejscowościach. **←/→** wybiera kierunek na najbliższym skrzyżowaniu, **↑/↓** zmienia prędkość.
-- **1–5**: auto, motocykl, tir, terenówka, debug (1000 km/h; w menu na telefonie jako „Debug 1000 km/h”) · **X**: skrzynia ręczna, **E/Q**: bieg wyżej / niżej (domyślnie automat) · **V**: kamera z tyłu / z kabiny · **K**: asystent pasa · **R**: powrót na drogę
+- **1–6**: auto (R4 turbo, RWD), motocykl ADV (V2), tir i terenówka 4×4 (R6 turbodiesel), debug (1000 km/h; w menu na telefonie jako „Debug 1000 km/h”), fastback V8 · **X**: skrzynia ręczna, **E/Q**: bieg wyżej / niżej (domyślnie automat) · **V**: kamera z tyłu / z kabiny · **K**: asystent pasa · **R**: powrót na najbliższą drogę (także gruntową)
 - **M**: mapa (mała, pełnoekranowa; kółko myszy przybliża) · **J**: dziennik odkryć · **N**: skok na skrzyżowanie
 - **L**: światła · **T**: zatrzymanie pory dnia · **H**: +1 godzina · **U**: dźwięk
 - **Esc**: menu · **F3**: statystyki (FPS, chunki, draw calle) · **G**: lot swobodny

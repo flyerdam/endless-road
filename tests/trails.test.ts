@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { seedFromString } from '../src/core/hash';
 import { REGION_SIZE } from '../src/world/constants';
-import type { RoadEdge } from '../src/world/roads';
+import { DIRT_HALF_WIDTH, samplePoint, type RoadEdge } from '../src/world/roads';
 import { createWorld } from '../src/world/world';
 
 /** Okno 2 × 2 regionów (64 km²) świata „polska”. */
@@ -127,6 +127,17 @@ describe('trasy terenowe (polska)', () => {
     for (const task of q) task();
     const key = (t: RoadEdge) => [t.id, t.count, t.length];
     expect(lazy.trails.cell(5, 6).map(key)).toEqual(w.trails.cell(5, 6).map(key));
+  });
+
+  it('mają kałuże: mieszczą się na jezdni, a fizyka widzi je pod kołem', () => {
+    const all = trails.flatMap((t) => (t.puddles ?? []).map((p) => ({ t, p })));
+    expect(all.length).toBeGreaterThan(20);
+    for (const { t, p } of all.slice(0, 40)) {
+      expect(Math.abs(p.offset) + p.width, t.id).toBeLessThanOrEqual(DIRT_HALF_WIDTH);
+      const q = samplePoint(t, p.s);
+      const hit = w.roadAt(q.x - q.tz * p.offset, q.z + q.tx * p.offset, q.y);
+      expect(hit?.puddle, `${t.id} s=${p.s.toFixed(0)}`).toBe(true);
+    }
   });
 
   it('roadsAround zawiera trasy okolicznych komórek', () => {

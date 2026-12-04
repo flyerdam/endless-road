@@ -68,8 +68,11 @@ const fragmentShader = /* glsl */ `
   }
 `;
 
+/** Bryzgi z kałuży: mętna woda. */
+const SPLASH_TINT: [number, number, number] = [0.62, 0.64, 0.6];
+
 function dustTint(surface: SurfaceKind): [number, number, number] {
-  return surface === 'grass' ? GRASS_TINT : DIRT_TINT;
+  return surface === 'grass' ? GRASS_TINT : surface === 'puddle' ? SPLASH_TINT : DIRT_TINT;
 }
 
 export class TireEffects {

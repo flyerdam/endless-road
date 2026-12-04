@@ -2,7 +2,7 @@ import { REGION_SIZE } from '../world/constants';
 import type { RegionNode } from '../world/regions';
 import { roadLabel, type RoadLabel } from '../world/roadNames';
 import { junctionShape } from '../world/junctionGeometry';
-import { ROAD_SPECS, samplePoint, type RoadEdge } from '../world/roads';
+import { halfWidthOf, samplePoint, type RoadEdge } from '../world/roads';
 import { pointAt } from '../world/settlements';
 import type { World } from '../world/world';
 import { forwardOf, wrapAngle, yawOf } from './vehicle';
@@ -341,7 +341,7 @@ export class RouteTracker {
     const len2 = sx * sx + sz * sz || 1;
     const t = ((x - e.xs[best]!) * sx + (z - e.zs[best]!) * sz) / len2;
     this.s = Math.max(0, Math.min(e.length, e.ss[best]! + (e.ss[k2]! - e.ss[best]!) * Math.max(-1, Math.min(1, t))));
-    return Math.sqrt(bestD) < ROAD_SPECS[e.kind].halfWidth + 15;
+    return Math.sqrt(bestD) < halfWidthOf(e) + 15;
   }
 
   /** Szuka najbliższej drogi sieci (do 40 m) i ustala kierunek jazdy z kursu auta. */

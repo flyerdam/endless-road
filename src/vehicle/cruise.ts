@@ -16,8 +16,9 @@ const COMFORT_BRAKE = 1.8;
  */
 const BRAKE_GAIN = 0.1;
 
-/** Prawy (zewnętrzny) pas: spokojna jazda. */
+/** Prawy (zewnętrzny) pas: spokojna jazda. Wąska droga gruntowa ma jeden ślad pośrodku. */
 export function cruiseLane(e: RoadEdge): number {
+  if (e.surface === 'dirt') return 0;
   const lanes = LANE_OFFSETS[e.kind];
   return lanes[lanes.length - 1]!;
 }

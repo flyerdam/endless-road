@@ -8,7 +8,27 @@
 /** Punkt krzywej momentu: obroty (obr/min) i ułamek momentu szczytowego. */
 export type TorquePoint = readonly [rpm: number, fraction: number];
 
+/**
+ * Układ cylindrów: od niego zależy kolejność i odstępy zapłonów, czyli brzmienie
+ * (rzędowa czwórka i szóstka, widlasta ósemka z wałem krzyżowym, widlasta dwójka 90°).
+ */
+export type EngineLayout = 'R4' | 'R6' | 'V8' | 'V2';
+
+/** Turbosprężarka: doładowanie narasta z opóźnieniem i dopiero od pewnych obrotów. */
+export interface TurboSpec {
+  /** Obroty, od których przy pełnym gazie jest pełne doładowanie. */
+  spoolRpm: number;
+  /** Stała czasowa narastania doładowania (s); spada kilka razy szybciej. */
+  lag: number;
+  /** Ułamek momentu pochodzący z doładowania (bez niego silnik ma tylko resztę). */
+  share: number;
+}
+
 export interface EngineSpec {
+  /** Charakter (benzynowy, diesel, motocyklowy, sportowy) i układ cylindrów. */
+  kind: EngineKind;
+  layout: EngineLayout;
+  turbo?: TurboSpec;
   /** Maksymalny moment silnika (N·m) przy obrotach peakRpm. */
   peakTorque: number;
   peakRpm: number;
@@ -69,12 +89,22 @@ export interface VehicleSpec {
   /** Maksymalny moment hamulca na jedno koło (N·m) i ręcznego na tylne koła. */
   brakeTorque: number;
   handbrakeTorque: number;
+  /**
+   * Zapas kąta skrętu ponad limit przyspieszenia bocznego (rad): pozwala kierowcy dojść
+   * do szczytu przyczepności przednich opon (i za niego) także przy dużej prędkości.
+   */
+  steerMargin: number;
   /** Kontrola trakcji: tnie gaz, gdy koła napędowe buksują. Wyłącza się w poślizgu bocznym i z ręcznym, więc driftować nadal można. */
   tractionControl?: boolean;
   /** Które koła napędzane: tylne, przednie albo wszystkie. */
   driven: 'rear' | 'front' | 'all';
   /** Zawieszenie kół (ta sama konstrukcja dla wszystkich kół pojazdu). */
   suspension: SuspensionSpec;
+  /**
+   * Stabilizatory przedniej i tylnej osi jako ułamek sztywności sprężyny koła (tylko cztery koła).
+   * Przewaga przodu daje podsterowność na granicy przyczepności; tył bardziej sztywny to nadsterowność.
+   */
+  antiRoll?: readonly [front: number, rear: number];
   /** System ABS: przy blokowaniu koła zmniejsza moment hamowania. */
   abs: boolean;
   /** Maksymalny kąt skrętu kół przy małej prędkości (rad). */
@@ -103,20 +133,28 @@ export interface VehicleSpec {
  * Benzynowy ssący traci moment na górze, diesel ma go dużo od dołu i szybko opada,
  * motocyklowy kręci się wysoko, sportowy trzyma moment prawie do końca.
  */
-export type EngineKind = 'petrol' | 'diesel' | 'bike' | 'race';
+export type EngineKind = 'petrol' | 'turboPetrol' | 'diesel' | 'turboDiesel' | 'bike' | 'v8' | 'race';
 
-const KIND: Record<EngineKind, { low: number; fall: number }> = {
-  petrol: { low: 0.58, fall: 0.8 },
-  diesel: { low: 0.8, fall: 0.38 },
-  bike: { low: 0.5, fall: 0.74 },
-  race: { low: 0.55, fall: 0.93 },
+/**
+ * low: ułamek momentu przy zerowych obrotach, fall: na ograniczniku, plateau: jaka część zakresu
+ * między szczytem a ogranicznikiem trzyma pełny moment (turbo: „stół” momentu od niskich obrotów).
+ */
+const KIND: Record<EngineKind, { low: number; fall: number; plateau: number }> = {
+  petrol: { low: 0.58, fall: 0.8, plateau: 0 },
+  turboPetrol: { low: 0.5, fall: 0.72, plateau: 0.55 },
+  diesel: { low: 0.8, fall: 0.38, plateau: 0 },
+  turboDiesel: { low: 0.5, fall: 0.55, plateau: 0.45 },
+  bike: { low: 0.5, fall: 0.74, plateau: 0 },
+  v8: { low: 0.72, fall: 0.82, plateau: 0.15 },
+  race: { low: 0.55, fall: 0.93, plateau: 0 },
 };
 
-/** Krzywa momentu: gładki wzrost od `low` do 1 przy peakRpm, potem kwadratowy spadek do `fall` na ograniczniku. */
+/** Krzywa momentu: gładki wzrost od `low` do 1 przy peakRpm, płaski odcinek, potem kwadratowy spadek do `fall` na ograniczniku. */
 export function torqueCurve(kind: EngineKind, peakRpm: number, redlineRpm: number): TorquePoint[] {
-  const { low, fall } = KIND[kind];
+  const { low, fall, plateau } = KIND[kind];
+  const flatEnd = peakRpm + (redlineRpm - peakRpm) * plateau;
   const top = redlineRpm * 1.06;
-  const rpms = new Set<number>([0, peakRpm, redlineRpm, top]);
+  const rpms = new Set<number>([0, peakRpm, Math.round(flatEnd), redlineRpm, top]);
   for (let i = 1; i < 16; i++) rpms.add(Math.round((top * i) / 16));
   return [...rpms]
     .sort((a, b) => a - b)
@@ -125,13 +163,16 @@ export function torqueCurve(kind: EngineKind, peakRpm: number, redlineRpm: numbe
         const x = rpm / peakRpm;
         return [rpm, low + (1 - low) * (1 - (1 - x) * (1 - x))];
       }
-      const t = (rpm - peakRpm) / (redlineRpm - peakRpm);
+      if (rpm <= flatEnd) return [rpm, 1];
+      const t = (rpm - flatEnd) / (redlineRpm - flatEnd);
       return [rpm, Math.max(0, 1 - (1 - fall) * t * t)];
     });
 }
 
 interface EngineInput {
   kind: EngineKind;
+  layout: EngineLayout;
+  turbo?: TurboSpec;
   peakTorque: number;
   peakRpm: number;
   idleRpm: number;
@@ -144,6 +185,9 @@ interface EngineInput {
 
 function engine(o: EngineInput): EngineSpec {
   return {
+    kind: o.kind,
+    layout: o.layout,
+    ...(o.turbo ? { turbo: o.turbo } : {}),
     peakTorque: o.peakTorque,
     peakRpm: o.peakRpm,
     idleRpm: o.idleRpm,
@@ -158,84 +202,94 @@ function engine(o: EngineInput): EngineSpec {
 
 const SUSPENSION: SuspensionSpec = { frequency: 1.3, damping: 0.35, rebound: 0.5, travelUp: 0.12, travelDown: 0.14 };
 
+/** Sedan z rzędową czwórką 2.0 turbo i napędem na tył: mocny dół, a pełny gaz z miejsca zrywa przyczepność. */
 export const CAR: VehicleSpec = {
   name: 'auto',
-  mass: 1350,
+  mass: 1420,
   wheels: 4,
-  wheelbase: 2.7,
+  wheelbase: 2.75,
   track: 1.6,
   halfWidth: 0.95,
-  halfLength: 2.25,
+  halfLength: 2.3,
   height: 1.45,
   cgHeight: 0.5,
-  frontShare: 0.6,
+  frontShare: 0.54,
   wheelRadius: 0.32,
   dragArea: 0.68,
-  maxSpeed: 160 / 3.6,
+  maxSpeed: 200 / 3.6,
   maxReverse: 25 / 3.6,
-  // Sześciobiegowa skrzynia (3,6·2,1·1,4·1,05·0,85·0,72) i przekładnia główna 3,9.
+  // Sześciobiegowa skrzynia (3,8·2,2·1,5·1,15·0,9·0,74) i przekładnia główna 3,6.
   engine: engine({
-    kind: 'petrol',
-    peakTorque: 230,
-    peakRpm: 4200,
+    kind: 'turboPetrol',
+    layout: 'R4',
+    turbo: { spoolRpm: 2200, lag: 0.35, share: 0.45 },
+    peakTorque: 350,
+    peakRpm: 2000,
     idleRpm: 800,
-    redlineRpm: 6800,
+    redlineRpm: 6500,
     inertia: 0.16,
-    gears: [14.0, 8.2, 5.7, 4.3, 3.35, 2.85],
+    gears: [13.7, 7.9, 5.4, 4.15, 3.25, 2.65],
     reverse: 13.5,
   }),
-  brakeTorque: 2200,
-  handbrakeTorque: 1200,
+  brakeTorque: 2400,
+  handbrakeTorque: 1300,
   driven: 'rear',
   suspension: SUSPENSION,
+  antiRoll: [1.5, 0.2],
   abs: true,
   maxSteer: 0.55,
-  maxLateralAccel: 7,
-  steerRate: 2.6,
+  maxLateralAccel: 8,
+  steerMargin: 0.1,
+  steerRate: 2.8,
   steerReturn: 5,
   grip: 1.0,
   camera: { distance: 6.6, height: 1.3, cab: [-0.38, 1.17, 0.1] },
 };
 
+/** Motocykl turystyczno-terenowy (ADV) z widlastą dwójką 90°: wysoki, długi skok zawieszenia, dobrze radzi sobie na szutrze. */
 export const MOTORCYCLE: VehicleSpec = {
   name: 'motocykl',
-  mass: 290,
+  mass: 320,
   wheels: 2,
-  wheelbase: 1.45,
+  wheelbase: 1.52,
   track: 0,
-  halfWidth: 0.45,
-  halfLength: 1.1,
-  height: 1.3,
-  cgHeight: 0.62,
+  halfWidth: 0.5,
+  halfLength: 1.15,
+  height: 1.45,
+  cgHeight: 0.68,
   frontShare: 0.5,
-  wheelRadius: 0.31,
-  dragArea: 0.55,
-  maxSpeed: 180 / 3.6,
+  wheelRadius: 0.34,
+  dragArea: 0.65,
+  maxSpeed: 220 / 3.6,
   maxReverse: 6 / 3.6,
   engine: engine({
     kind: 'bike',
-    peakTorque: 115,
-    peakRpm: 7500,
-    idleRpm: 1100,
-    redlineRpm: 10500,
-    inertia: 0.07,
-    gears: [13, 9.4, 7.5, 6.3, 5.5, 4.95],
+    layout: 'V2',
+    peakTorque: 140,
+    peakRpm: 6500,
+    idleRpm: 1200,
+    redlineRpm: 9500,
+    inertia: 0.08,
+    gears: [12.6, 8.9, 7.0, 5.85, 5.05, 4.45],
     reverse: 12,
     efficiency: 0.92,
   }),
-  brakeTorque: 1000,
+  brakeTorque: 1050,
   handbrakeTorque: 0,
   driven: 'rear',
-  suspension: { frequency: 1.6, damping: 0.45, rebound: 0.6, travelUp: 0.12, travelDown: 0.12 },
+  suspension: { frequency: 1.4, damping: 0.45, rebound: 0.6, travelUp: 0.18, travelDown: 0.18 },
   abs: true,
   maxSteer: 0.5,
   maxLateralAccel: 8.5,
+  steerMargin: 0,
   steerRate: 3.6,
   steerReturn: 6,
-  grip: 1.15,
-  camera: { distance: 4.4, height: 0.9, cab: [0, 1.45, 0.25] },
+  grip: 1.1,
+  offroad: 0.4,
+  camera: { distance: 4.6, height: 1.0, cab: [0, 1.6, 0.25] },
 };
 
+/** Ciągnik siodłowy z naczepą; rzędowa szóstka turbodiesel. */
 export const TRUCK: VehicleSpec = {
   name: 'tir',
   mass: 7200,
@@ -252,11 +306,13 @@ export const TRUCK: VehicleSpec = {
   maxSpeed: 90 / 3.6,
   maxReverse: 10 / 3.6,
   engine: engine({
-    kind: 'diesel',
-    peakTorque: 1800,
-    peakRpm: 1300,
+    kind: 'turboDiesel',
+    layout: 'R6',
+    turbo: { spoolRpm: 1150, lag: 0.9, share: 0.55 },
+    peakTorque: 2400,
+    peakRpm: 1000,
     idleRpm: 600,
-    redlineRpm: 2200,
+    redlineRpm: 2100,
     inertia: 1.6,
     gears: [17, 12.2, 8.9, 6.6, 5.0, 3.9, 3.1, 2.55],
     reverse: 15,
@@ -265,9 +321,11 @@ export const TRUCK: VehicleSpec = {
   handbrakeTorque: 6000,
   driven: 'rear',
   suspension: { frequency: 1.2, damping: 0.4, rebound: 0.55, travelUp: 0.16, travelDown: 0.16 },
+  antiRoll: [1.0, 0.3],
   abs: true,
   maxSteer: 0.6,
   maxLateralAccel: 3.5,
+  steerMargin: 0.05,
   steerRate: 1.7,
   steerReturn: 3.5,
   grip: 0.7,
@@ -275,44 +333,94 @@ export const TRUCK: VehicleSpec = {
   camera: { distance: 22, height: 5.2, cab: [-0.6, 2.75, -1.6] },
 };
 
-/** Terenówka: wyżej zawieszona i z większym skokiem, na gruncie i trawie traci dużo mniej. */
+/** Terenówka 4 × 4 z rzędową szóstką turbodiesel: wyżej zawieszona i z większym skokiem, na gruncie i trawie traci dużo mniej. */
 export const OFFROAD: VehicleSpec = {
   name: 'terenówka',
-  mass: 1650,
+  mass: 2150,
   wheels: 4,
-  wheelbase: 2.6,
+  wheelbase: 2.75,
   track: 1.7,
   halfWidth: 1.02,
-  halfLength: 2.25,
+  halfLength: 2.3,
   height: 1.85,
-  cgHeight: 0.62,
+  cgHeight: 0.66,
   frontShare: 0.52,
-  wheelRadius: 0.36,
-  dragArea: 0.95,
-  maxSpeed: 140 / 3.6,
+  wheelRadius: 0.37,
+  dragArea: 1.0,
+  maxSpeed: 180 / 3.6,
   maxReverse: 22 / 3.6,
   engine: engine({
-    kind: 'petrol',
-    peakTorque: 260,
-    peakRpm: 3600,
-    idleRpm: 800,
-    redlineRpm: 6200,
-    inertia: 0.22,
-    gears: [16.0, 10.2, 6.9, 4.9, 3.75, 3.05],
-    reverse: 15,
+    kind: 'turboDiesel',
+    layout: 'R6',
+    turbo: { spoolRpm: 1800, lag: 0.55, share: 0.55 },
+    peakTorque: 620,
+    peakRpm: 1600,
+    idleRpm: 700,
+    redlineRpm: 4600,
+    inertia: 0.3,
+    gears: [17.4, 10.7, 7.0, 5.2, 3.7, 2.96],
+    reverse: 16,
   }),
-  brakeTorque: 2200,
-  handbrakeTorque: 1200,
+  brakeTorque: 2900,
+  handbrakeTorque: 1500,
   driven: 'all',
   suspension: { frequency: 1.1, damping: 0.4, rebound: 0.55, travelUp: 0.2, travelDown: 0.2 },
+  antiRoll: [1.5, 0.2],
   abs: true,
   maxSteer: 0.6,
-  maxLateralAccel: 6,
-  steerRate: 2.4,
+  maxLateralAccel: 7,
+  steerMargin: 0.1,
+  steerRate: 2.6,
   steerReturn: 4.5,
   grip: 0.95,
   offroad: 0.6,
   camera: { distance: 7.2, height: 1.8, cab: [-0.42, 1.52, 0.15] },
+};
+
+/**
+ * Fastback w stylu amerykańskiego muscle cara: widlasta ósemka 5.0 z wałem krzyżowym
+ * (nierówny bulgot), napęd na tył i dużo momentu od dołu, więc tył łatwo ucieka.
+ */
+export const FASTBACK: VehicleSpec = {
+  name: 'fastback',
+  mass: 1720,
+  wheels: 4,
+  wheelbase: 2.72,
+  track: 1.62,
+  halfWidth: 0.97,
+  halfLength: 2.4,
+  height: 1.38,
+  cgHeight: 0.5,
+  frontShare: 0.53,
+  wheelRadius: 0.34,
+  dragArea: 0.72,
+  maxSpeed: 250 / 3.6,
+  maxReverse: 25 / 3.6,
+  // Sześciobiegowa skrzynia (3,66·2,43·1,69·1,32·1,0·0,65) i przekładnia główna 3,55.
+  engine: engine({
+    kind: 'v8',
+    layout: 'V8',
+    peakTorque: 560,
+    peakRpm: 4600,
+    idleRpm: 700,
+    redlineRpm: 7400,
+    inertia: 0.24,
+    gears: [13.0, 8.6, 6.0, 4.7, 3.55, 2.3],
+    reverse: 12.5,
+  }),
+  brakeTorque: 2900,
+  handbrakeTorque: 1500,
+  driven: 'rear',
+  suspension: { frequency: 1.45, damping: 0.4, rebound: 0.55, travelUp: 0.11, travelDown: 0.13 },
+  antiRoll: [1.2, 0.25],
+  abs: true,
+  maxSteer: 0.55,
+  maxLateralAccel: 8.5,
+  steerMargin: 0.1,
+  steerRate: 2.8,
+  steerReturn: 5,
+  grip: 1.05,
+  camera: { distance: 6.8, height: 1.25, cab: [-0.38, 1.1, 0.15] },
 };
 
 /**
@@ -331,6 +439,7 @@ export const DEBUG: VehicleSpec = {
   maxReverse: 60 / 3.6,
   engine: engine({
     kind: 'race',
+    layout: 'V8',
     peakTorque: 3300,
     peakRpm: 9000,
     idleRpm: 1200,
@@ -343,14 +452,16 @@ export const DEBUG: VehicleSpec = {
   handbrakeTorque: 2400,
   suspension: { frequency: 2.4, damping: 0.5, rebound: 0.65, travelUp: 0.1, travelDown: 0.14 },
   maxLateralAccel: 25,
+  steerMargin: 0.05,
   steerRate: 3.2,
   grip: 1.1,
   camera: { distance: 7.6, height: 1.5, cab: [-0.38, 1.17, 0.1] },
 };
 
-export const VEHICLES: readonly VehicleSpec[] = [CAR, MOTORCYCLE, TRUCK, OFFROAD, DEBUG];
+/** Kolejność = numer w zapisie gry i klawisz 1–6 (nowe pojazdy tylko na końcu). */
+export const VEHICLES: readonly VehicleSpec[] = [CAR, MOTORCYCLE, TRUCK, OFFROAD, DEBUG, FASTBACK];
 
-export type SurfaceKind = 'asphalt' | 'dirt' | 'grass' | 'water';
+export type SurfaceKind = 'asphalt' | 'dirt' | 'puddle' | 'grass' | 'water';
 
 export interface SurfaceSpec {
   label: string;
@@ -373,6 +484,8 @@ export interface SurfaceSpec {
 export const SURFACES: Record<SurfaceKind, SurfaceSpec> = {
   asphalt: { label: 'asfalt', mu: 1, crr: 0.012, crrSpeed: 0, bump: 0, dust: 0 },
   dirt: { label: 'droga gruntowa', mu: 0.75, crr: 0.03, crrSpeed: 0.0006, bump: 0.45, dust: 1 },
+  // Kałuża na gruntowej: błoto pod wodą jest śliskie, a woda hamuje koła.
+  puddle: { label: 'kałuża', mu: 0.5, crr: 0.06, crrSpeed: 0.012, bump: 0.3, dust: 1.5 },
   grass: { label: 'trawa', mu: 0.6, crr: 0.06, crrSpeed: 0.0028, bump: 1, dust: 0.6 },
   water: { label: 'woda', mu: 0.4, crr: 0.1, crrSpeed: 0.02, bump: 0.3, dust: 0 },
 };
@@ -381,7 +494,7 @@ export const SURFACES: Record<SurfaceKind, SurfaceSpec> = {
 export function surfaceFor(spec: VehicleSpec, kind: SurfaceKind): SurfaceSpec {
   const base = SURFACES[kind];
   const k = spec.offroad ?? 0;
-  if (k === 0 || kind === 'asphalt' || kind === 'water') return base;
+  if (k === 0 || kind === 'asphalt' || kind === 'water' || kind === 'puddle') return base;
   return {
     ...base,
     mu: base.mu + (1 - base.mu) * k * 0.5,

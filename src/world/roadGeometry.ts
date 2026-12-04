@@ -3,7 +3,8 @@ import { emitJunctionSurface, junctionShape } from './junctionGeometry';
 import { emitSidewalks } from './streetFurniture';
 import { MeshBuilder, type MeshData } from './meshBuilder';
 import { BARRIER_HALF, BARRIER_HEIGHT, ROAD_SURFACE_OFFSET } from './roadProfile';
-import { inTunnel, onDeck, ROAD_SPECS, widthFactor, type RoadEdge, type RoadKind } from './roads';
+import type { Puddle } from './puddles';
+import { DIRT_HALF_WIDTH, halfWidthOf, inTunnel, onDeck, samplePoint, widthFactor, type RoadEdge, type RoadKind } from './roads';
 
 /** Szerokość drogi krajowej względem autostrady (koniec przewężenia). */
 const NARROW = 4.5 / 11.5;
@@ -109,22 +110,20 @@ const RAMP_STRIPS: Strip[] = [
   { from: 3.1, to: 4.25, color: ASPHALT_RAMP },
 ];
 
-/** Droga gruntowa: dwie koleiny, trawa pośrodku i miękkie, trawiaste pobocza. */
+/**
+ * Droga gruntowa: cała szutrowa, z dwiema ledwie ciemniejszymi koleinami pod rozstawem kół
+ * auta (środki ±0,85 m). Szerokość ze wspólnego DIRT_HALF_WIDTH.
+ */
 const DIRT: Rgb = [150, 124, 90];
-const DIRT_RUT: Rgb = [128, 104, 74];
-const DIRT_GRASS: Rgb = [124, 136, 80];
+const DIRT_RUT: Rgb = [139, 114, 83];
 const DIRT_STRIPS: Strip[] = [
-  { from: -3, to: -2.3, color: DIRT_GRASS },
-  { from: -2.3, to: -1.9, color: DIRT },
-  { from: -1.9, to: -0.9, color: DIRT_RUT },
-  { from: -0.9, to: -0.45, color: DIRT },
-  { from: -0.45, to: 0.45, color: DIRT_GRASS },
-  { from: 0.45, to: 0.9, color: DIRT },
-  { from: 0.9, to: 1.9, color: DIRT_RUT },
-  { from: 1.9, to: 2.3, color: DIRT },
-  { from: 2.3, to: 3, color: DIRT_GRASS },
+  { from: -DIRT_HALF_WIDTH, to: -1.2, color: DIRT },
+  { from: -1.2, to: -0.5, color: DIRT_RUT },
+  { from: -0.5, to: 0.5, color: DIRT },
+  { from: 0.5, to: 1.2, color: DIRT_RUT },
+  { from: 1.2, to: DIRT_HALF_WIDTH, color: DIRT },
 ];
-const DIRT_FAR: Strip[] = [{ from: -3, to: 3, color: DIRT }];
+const DIRT_FAR: Strip[] = [{ from: -DIRT_HALF_WIDTH, to: DIRT_HALF_WIDTH, color: DIRT }];
 
 const FAR_STRIPS: Record<RoadKind, Strip[]> = {
   highway: [
@@ -145,6 +144,41 @@ const NEAR_STRIPS: Record<RoadKind, Strip[]> = {
   ramp: RAMP_STRIPS,
   local: LOCAL_STRIPS,
 };
+
+/** Kałuża: woda i ciemniejsza, mokra obwódka. */
+const PUDDLE_WATER: Rgb = [92, 102, 104];
+const PUDDLE_MUD: Rgb = [118, 96, 70];
+/** Ośmiokąt jednostkowy (bez trygonometrii: wierzchołki co 45°). */
+const R2 = Math.sqrt(0.5);
+const OCTAGON: readonly (readonly [number, number])[] = [
+  [1, 0], [R2, R2], [0, 1], [-R2, R2], [-1, 0], [-R2, -R2], [0, -1], [R2, -R2],
+];
+
+/** Kałuża na jezdni gruntowej; należy do chunku, w którym leży jej środek. */
+function emitPuddle(mb: MeshBuilder, e: RoadEdge, p: Puddle, yOff: number, x0: number, z0: number, x1: number, z1: number): void {
+  const q = samplePoint(e, p.s);
+  // Prawa normalna osi to (−tz, tx).
+  const cx = q.x - q.tz * p.offset;
+  const cz = q.z + q.tx * p.offset;
+  if (cx < x0 || cx >= x1 || cz < z0 || cz >= z1) return;
+  const ring = (grow: number, y: number, color: Rgb) => {
+    mb.color(color);
+    const pt = (i: number) => {
+      const [u, v] = OCTAGON[i % OCTAGON.length]!;
+      const a = u * (p.half + grow);
+      const b = v * (p.width + grow);
+      return [cx + q.tx * a - q.tz * b - x0, y, cz + q.tz * a + q.tx * b - z0] as const;
+    };
+    for (let i = 0; i < OCTAGON.length; i++) {
+      const A = pt(i);
+      const B = pt(i + 1);
+      mb.triangleUp(cx - x0, y, cz - z0, A[0], A[1], A[2], B[0], B[1], B[2]);
+    }
+  };
+  const y = q.y + yOff;
+  ring(0.35, y + 0.01, PUDDLE_MUD);
+  ring(0, y + 0.02, PUDDLE_WATER);
+}
 
 /**
  * Jezdnia unosi się nad spłaszczonym terenem. Dalsze LOD mają rzadszą
@@ -185,8 +219,7 @@ export function buildRoadGeometry(world: World, cx: number, cz: number, lod: num
       for (const n of [e.a, e.b]) if (Number.isFinite(n.i)) nodes.set(`${n.i},${n.j}`, n);
     }
 
-    const spec = ROAD_SPECS[e.kind];
-    const m = spec.halfWidth + 1;
+    const m = halfWidthOf(e) + 1;
     if (e.maxX + m < x0 || e.minX - m > x1 || e.maxZ + m < z0 || e.minZ - m > z1) continue;
 
     const strips = e.surface === 'dirt' ? (lod === 0 ? DIRT_STRIPS : DIRT_FAR) : lod === 0 ? NEAR_STRIPS[e.kind] : FAR_STRIPS[e.kind];
@@ -253,6 +286,7 @@ export function buildRoadGeometry(world: World, cx: number, cz: number, lod: num
       if (cutA) emitMouth(mb, e, false, cutA, strips, yOff, x0, z0, lod);
       if (cutB) emitMouth(mb, e, true, cutB, strips, yOff, x0, z0, lod);
     }
+    if (e.puddles && lod < 2) for (const p of e.puddles) emitPuddle(mb, e, p, yOff, x0, z0, x1, z1);
   }
 
   // Chodniki w miejscowościach (tylko z bliska).
@@ -418,14 +452,14 @@ function emitMouth(mb: MeshBuilder, e: RoadEdge, atB: boolean, cuts: Map<number,
   const [mx, , mz] = offsetPoint(e, sc, 0);
   if (mx < x0 || mx >= x0 + CHUNK_SIZE || mz < z0 || mz >= z0 + CHUNK_SIZE) return;
   const hit = nearestOn(host, mx, mz);
-  if (hit.d > ROAD_SPECS[host.kind].halfWidth + 3) return;
+  if (hit.d > halfWidthOf(host) + 3) return;
   // Wlot na moście albo w tunelu drogi nadrzędnej nie ma narożników na gruncie.
   if (onDeck(host, hit.s) || inTunnel(host, hit.s)) return;
   const R = MOUTH_RADIUS[e.kind];
   const back = atB ? -1 : 1;
   const color = e.surface === 'dirt' ? DIRT : (FAR_STRIPS[e.kind][0] ?? strips[0]!).color;
   const lift = yOff + (e.kind === 'ramp' ? 0.035 : 0.012);
-  const hostHalf = ROAD_SPECS[host.kind].halfWidth;
+  const hostHalf = halfWidthOf(host);
   const extent: number[] = [];
   for (const sg of [-1, 1]) {
     const o = sg * half;

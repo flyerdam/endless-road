@@ -5,6 +5,7 @@ import { MAX_ROUTE_DEVIATION, ROUTING, routeEdge, type Chord } from './edgeRouti
 import { computeLayout, LEVEL_HEIGHT, pairOf, RAMP_REACH, rampApproach, STEM_CUT, type NodeLayout, type ThroughPair } from './junctions';
 import { JUNCTION_TRIM } from './roadProfile';
 import { anyTurn, dubins, firstDubins, type PathResult, type Pose } from './interchangePaths';
+import type { Puddle } from './puddles';
 import type { Terrain } from './terrain';
 
 /**
@@ -71,6 +72,14 @@ export const ROAD_SPECS: Record<RoadKind, RoadSpec> = {
     maxGrade: 0.12,
   },
 };
+
+/** Połowa szerokości drogi gruntowej (m): na jedno auto z zapasem, koleiny pod rozstawem kół. */
+export const DIRT_HALF_WIDTH = 2.2;
+
+/** Połowa szerokości jezdni krawędzi: drogi gruntowe są węższe od ulic swojej klasy. */
+export function halfWidthOf(e: Pick<RoadEdge, 'kind' | 'surface'>): number {
+  return e.surface === 'dirt' ? DIRT_HALF_WIDTH : ROAD_SPECS[e.kind].halfWidth;
+}
 
 /**
  * Zapas wokół regionu przy wyborze dróg do edgesAround: największe odejście
@@ -195,7 +204,7 @@ function crossingsOf(xs: Float64Array, zs: Float64Array, ss: Float64Array, other
         const u = ((cx - ax) * r2 - (cz - az) * r1) / den;
         if (t < 0 || t >= 1 || u < 0 || u >= 1) continue;
         const sin = Math.abs(den) / (Math.sqrt(r1 * r1 + r2 * r2) * Math.sqrt(s1 * s1 + s2 * s2) || 1);
-        out.push({ s: ss[a]! + (ss[a + 1]! - ss[a]!) * t, y: o.ys[b]! + (o.ys[b + 1]! - o.ys[b]!) * u, half: ROAD_SPECS[o.kind].halfWidth, sin });
+        out.push({ s: ss[a]! + (ss[a + 1]! - ss[a]!) * t, y: o.ys[b]! + (o.ys[b + 1]! - o.ys[b]!) * u, half: halfWidthOf(o), sin });
       }
     }
   }
@@ -390,6 +399,8 @@ export interface RoadEdge {
   bridges?: readonly (readonly [number, number])[];
   /** Tunele: przedziały [s0, s1], w których droga biegnie pod górą (teren nad nią zostaje). */
   tunnels?: readonly (readonly [number, number])[];
+  /** Kałuże na jezdni (tylko drogi gruntowe). */
+  puddles?: readonly Puddle[];
   /** Dla zjazdów: węzeł, autostrada, do której prowadzą, i miejsce styku z nią. */
   ramp?: RampInfo;
   /** Jezdnię rysujemy od trimA do trimB metrów długości (place, wloty ulic). */
@@ -981,7 +992,7 @@ export class RoadNetwork {
         const lowEnd: RegionNode = terminal
           ? { i: NaN, j: NaN, x: terminal.point.x, z: terminal.point.z, y: terminal.point.y }
           : N;
-        const roadHalf = terminal ? ROAD_SPECS[terminal.edge.kind].halfWidth : 0;
+        const roadHalf = terminal ? halfWidthOf(terminal.edge) : 0;
         // Kierunek jazdy autostradą w miejscu styku: od węzła (wjazd) albo do węzła (zjazd).
         const awayFromNode: 1 | -1 = fromA ? 1 : -1;
         out.push({

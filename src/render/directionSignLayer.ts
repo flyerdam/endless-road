@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { REGION_SIZE } from '../world/constants';
 import { junctionShape, type Approach } from '../world/junctionGeometry';
 import { roadLabel } from '../world/roadNames';
-import { onDeck, ROAD_SPECS, samplePoint, type RoadEdge } from '../world/roads';
+import { onDeck, halfWidthOf, samplePoint, type RoadEdge } from '../world/roads';
 import type { World } from '../world/world';
 
 /** Drogowskazy dalej niż tyle metrów od auta są zwalniane. */
@@ -164,7 +164,7 @@ function boardAt(e: RoadEdge, s: number, dir: 1 | -1, key: string, rows: Row[], 
   const tx = p.tx * dir;
   const tz = p.tz * dir;
   // Prawa strona jazdy w kierunku (tx, tz) to (−tz, tx).
-  const off = ROAD_SPECS[e.kind].halfWidth + 2.5 + extra;
+  const off = halfWidthOf(e) + 2.5 + extra;
   return { key, x: p.x - tz * off, y: p.y, z: p.z + tx * off, fx: -tx, fz: -tz, rows: rows.slice(0, 4), green, lift: 2.2 };
 }
 

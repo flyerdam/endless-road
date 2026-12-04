@@ -39,6 +39,7 @@ const LOOKS: Record<SurfaceKind, Look | null> = {
   dirt: { color: [0.2, 0.14, 0.09], alpha: 0.45 },
   grass: { color: [0.13, 0.17, 0.07], alpha: 0.35 },
   water: null,
+  puddle: null,
 };
 
 /** Wstęga jednego koła: ostatni punkt i krawędzie ostatniego czworokąta. */

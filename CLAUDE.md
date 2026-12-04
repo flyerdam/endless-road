@@ -41,7 +41,7 @@ debug/   network.html — podgląd sieci dróg z góry (narzędzie do oceny gene
 ### Stałe i jednostki
 - Metry, sekundy, SI (`vehicle/specs.ts`). `CHUNK_SIZE`, `REGION_SIZE` (4 km, wielokrotność chunku), `LOD_RESOLUTION` w `world/constants.ts`.
 - Konwencja pojazdu: x w prawo, y w górę, **−z to przód** (`vehicle/math3.ts`). `yaw` wg `forwardOf/yawOf` w `vehicle.ts`.
-- Wymiary przekroju jezdni (`world/roadProfile.ts`) są **wspólne** dla geometrii (render) i fizyki — zmieniaj tylko tam.
+- Szerokość nawierzchni krawędzi: `halfWidthOf(e)` (gruntówki węższe niż `ROAD_SPECS`). Wymiary przekroju jezdni (`world/roadProfile.ts`) są **wspólne** dla geometrii (render) i fizyki — zmieniaj tylko tam.
 
 ## Gdzie to zmienić? (mapa zadań)
 
@@ -65,6 +65,7 @@ debug/   network.html — podgląd sieci dróg z góry (narzędzie do oceny gene
 | Budynki i lampy (rozstawienie + bryły) | `world/buildings.ts` |
 | Chodniki, przystanki, pomniki, place, ogrodzenia zakładów | `world/streetFurniture.ts` |
 | Pola uprawne | `world/fields.ts` |
+| Kałuże na gruntówkach | `world/puddles.ts` (rysowane w `roadGeometry.ts`, fizyka przez `RoadField`) |
 | Drzewa i lasy | `world/vegetation.ts` (+ `forestAt` w `world.ts`) |
 | Trasy terenowe (magistrale przez pustki, pnie, odgałęzienia) | `world/trails.ts` (+ A\* magistral: `world/trailRouting.ts`) |
 | Nazwy miejscowości i zakładów | `world/names.ts` |
@@ -79,13 +80,13 @@ debug/   network.html — podgląd sieci dróg z góry (narzędzie do oceny gene
 | Ustawianie pojazdu (spawn, skok na skrzyżowanie) | `vehicle/placement.ts` |
 | Streaming chunków, jakość, mesh z workera | `render/streaming.ts`, `render/workerPool.ts` |
 | Kamery | `render/chaseCamera.ts` (jazda), `render/flyCamera.ts` (debug) |
-| Wygląd pojazdów | `render/carModel.ts` (auto, terenówka), `render/vehicleModels.ts` (motocykl, tir) |
+| Wygląd pojazdów | `render/carModel.ts` (auto, terenówka, fastback), `render/vehicleModels.ts` (motocykl ADV, tir) |
 | Pora dnia, niebo, mgła, światła | `render/dayNight.ts`, `render/atmosphere.ts`, `render/sky.ts` |
 | Drogowskazy 3D / tablice miejscowości | `render/directionSignLayer.ts`, `render/placeSignLayer.ts` |
 | Dym i kurz spod kół, ślady opon (oba z `Vehicle.wheelViews`, per koło) | `render/tireEffects.ts`, `render/skidMarks.ts` |
 | Menu, mapa, dziennik, panel drogowskazów | `ui/menu.ts`, `ui/mapView.ts`, `ui/journal.ts`, `ui/signpost.ts` |
 | Klawiatura/pad, sterowanie dotykowe | `input/driveControls.ts`, `input/touchControls.ts` |
-| Dźwięk (Web Audio, syntezowany) | `audio/soundscape.ts` |
+| Dźwięk (Web Audio, syntezowany) | `audio/soundscape.ts`; silnik (kolejność zapłonu, turbo): `audio/engineSynth.ts` w `audio/engineWorklet.ts` |
 | Zapis, migracje, link z seedem | `save.ts` (+ `updateUrl`/`setSeed` w `main.ts`) |
 | Skróty klawiszowe i pętla gry | `main.ts` (`command(code)`, pętla na końcu pliku) |
 | HTML/CSS HUD-u | `index.html`, `src/style.css` |

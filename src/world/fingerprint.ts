@@ -11,7 +11,7 @@ export const FINGERPRINT_SEED = 'mazury';
  * Oczekiwany odcisk (hex) dla FINGERPRINT_SEED. Zmienia się tylko razem
  * z GENERATOR_VERSION, czyli przy świadomej zmianie generatora.
  */
-export const EXPECTED_FINGERPRINT = 'e6f47970';
+export const EXPECTED_FINGERPRINT = '1d842239';
 const CHUNKS: readonly [number, number, number][] = [
   [0, 0, 0],
   [3, -2, 0],

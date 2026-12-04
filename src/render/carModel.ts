@@ -412,3 +412,91 @@ export class OffroadModel extends FourWheeler {
     this.steeringWheel(-0.42, 1.22, -0.62, -0.5);
   }
 }
+
+/**
+ * Fastback w stylu amerykańskiego muscle cara: długa maska z wlotem powietrza, krótki kufer
+ * z kaczym ogonem, dach opadający łagodnie aż do kufra, pasy przez środek, szeroki rozstaw.
+ */
+export class FastbackModel extends FourWheeler {
+  constructor() {
+    const R = 0.34;
+    const A = 1.36;
+    super('#1f3f73', { axles: [-A, A], wheelX: 0.82, radius: R, tyreWidth: 0.28, spokes: 5, rimShare: 0.66, shadow: [2.4, 5.1], softness: 0.8 });
+    const m = this.mats;
+    const stripe = lambert('#ecebe6');
+    const W = 1.94;
+    const hw = W / 2;
+
+    // Nadwozie: nisko poprowadzony nos, maska wznosi się lekko do szyby, kufer kończy się podwiniętym spojlerem.
+    const hood: P = [2.28, 0.8];
+    const cowl: P = [0.72, 0.95];
+    const deck: P = [-2.02, 0.93];
+    const lip: P = [-2.34, 0.95];
+    this.add(
+      sideProfile(
+        [...underside(-2.32, 2.3, 0.27, [-A, A], R, R + 0.07), [2.38, 0.42], [2.4, 0.66], hood, cowl, [-1.9, 0.93], deck, lip, [-2.4, 0.86], [-2.38, 0.42]],
+        W,
+      ),
+      m.paint,
+    );
+    for (const z of [-A, A]) this.add(box(2 * (0.82 - 0.14) - 0.02, 0.36, 0.8, 0, R + 0.13, z), m.dark);
+    // Progi i wlot powietrza w boku przed tylnym kołem.
+    this.pair((s) => box(0.06, 0.1, 1.8, s * (hw - 0.02), 0.31, 0), m.dark);
+    this.pair((s) => box(0.04, 0.12, 0.34, s * (hw + 0.005), 0.7, 0.72), m.dark);
+
+    // Kabina: stroma szyba przednia, krótki dach i długa, płaska tylna szyba aż do kufra.
+    const cab: P[] = [
+      [0.72, 0.94],
+      [0.02, 1.33],
+      [-0.6, 1.33],
+      [-1.9, 0.94],
+    ];
+    this.add(sideProfile(cab, 1.6), m.glass);
+    this.add(box(1.58, 0.05, 0.64, 0, 1.345, 0.29), m.paint);
+    const px = 0.795;
+    this.pair((s) => beam(cab[0]!, cab[1]!, s * px, 0.08, 0.05), m.paint);
+    // Szerokie słupki C fastbacka: od dachu po kufer, z boczną szybką przed nimi.
+    this.pair((s) => beam(cab[2]!, cab[3]!, s * px, 0.22, 0.06), m.paint);
+    this.pair((s) => box(0.05, 0.38, 0.08, s * px, 1.13, 0.22), m.paint);
+    this.pair((s) => beam([0.72, 0.955], [-1.9, 0.955], s * (hw - 0.01), 0.04, 0.03), m.trim);
+
+    // Pasy przez środek: maska, dach i kufer.
+    for (const x of [-0.2, 0.2]) {
+      this.add(beam([2.3, 0.802], hood, x, 0.012, 0.2), stripe);
+      this.add(beam(hood, cowl, x, 0.012, 0.2), stripe);
+      this.add(box(0.2, 0.012, 0.64, x, 1.375, 0.29), stripe);
+      this.add(beam([-1.9, 0.937], lip, x, 0.012, 0.2), stripe);
+    }
+    // Wlot powietrza na masce.
+    this.add(beam([1.6, 0.9], [1.0, 0.98], 0, 0.08, 0.5), m.paint);
+    this.add(box(0.42, 0.06, 0.03, 0, 0.92, -1.62), m.dark);
+
+    // Drzwi (jedne, długie), klamki, lusterka.
+    for (const u of [0.95, -0.6]) this.pair((s) => box(0.012, 0.52, 0.02, s * (hw + 0.002), 0.64, -u), m.dark);
+    this.pair((s) => box(0.03, 0.04, 0.14, s * (hw + 0.01), 0.82, 0.45), m.chrome);
+    this.pair((s) => box(0.15, 0.04, 0.05, s * (hw + 0.06), 0.98, -0.62), m.dark);
+    this.pair((s) => box(0.07, 0.1, 0.17, s * (hw + 0.13), 1.02, -0.62), m.paint);
+
+    // Przód: szeroka czarna atrapa z reflektorami w narożnikach, dolny wlot i splitter.
+    this.add(box(1.7, 0.24, 0.04, 0, 0.56, -2.37), m.dark);
+    this.pair((s) => new THREE.CylinderGeometry(0.1, 0.1, 0.04, 10).rotateX(Math.PI / 2).translate(s * 0.62, 0.56, -2.39), m.chrome);
+    this.pair((s) => new THREE.CylinderGeometry(0.08, 0.08, 0.05, 10).rotateX(Math.PI / 2).translate(s * 0.62, 0.56, -2.4), m.head);
+    this.pair((s) => box(0.16, 0.04, 0.04, s * 0.88, 0.48, -2.37), m.indicator);
+    this.add(box(1.86, 0.1, 0.12, 0, 0.36, -2.33), m.dark);
+    this.add(box(1.9, 0.03, 0.2, 0, 0.29, -2.36), m.dark);
+    this.add(box(0.52, 0.12, 0.02, 0, 0.42, -2.42), m.plate);
+    this.add(box(0.06, 0.12, 0.022, -0.23, 0.42, -2.425), lambert('#2b4fa0'));
+
+    // Tył: czarny pas z trzema pionowymi segmentami lamp po każdej stronie, tablica, dwie końcówki wydechu.
+    this.add(box(1.8, 0.22, 0.03, 0, 0.74, 2.39), m.dark);
+    for (const i of [0, 1, 2]) this.pair((s) => box(0.1, 0.17, 0.03, s * (0.5 + i * 0.13), 0.74, 2.405), m.tail);
+    this.add(box(1.94, 0.18, 0.14, 0, 0.36, 2.34), m.dark);
+    this.add(box(0.52, 0.12, 0.02, 0, 0.56, 2.41), m.plate);
+    this.pair((s) => new THREE.CylinderGeometry(0.05, 0.05, 0.22, 8).rotateX(Math.PI / 2).translate(s * 0.6, 0.27, 2.36), m.chrome);
+
+    // Wnętrze: deska i kierownica.
+    this.add(box(1.72, 0.6, 0.5, 0, 0.62, -0.5), m.interior);
+    this.add(box(0.5, 0.08, 0.06, -0.38, 0.9, -0.42), m.dark);
+    this.steeringWheel(-0.38, 0.78, -0.22, -0.4);
+  }
+}

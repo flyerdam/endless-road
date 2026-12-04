@@ -5,7 +5,7 @@ import { Rng } from '../core/prng';
 import { factoryName, placeName } from './names';
 import { REGION_SIZE } from './constants';
 import { MIN_ROAD_Y, type RegionNode, type SettlementTier } from './regions';
-import { clampGrade, ROAD_SPECS, sampleHermite, smooth, type RoadEdge, type RoadNetwork } from './roads';
+import { clampGrade, halfWidthOf, ROAD_SPECS, sampleHermite, smooth, type RoadEdge, type RoadNetwork } from './roads';
 import { JUNCTION_TRIM } from './roadProfile';
 import { junctionShape } from './junctionGeometry';
 import { planStreets, type MarketKind } from './streetPlan';
@@ -339,7 +339,7 @@ export class SettlementLayer {
     // Ani przy wiadukcie (dom pod estakadą, wjazd z mostu).
     const nearTunnel = (s: number, r: number) => [...(e.tunnels ?? []), ...(e.bridges ?? [])].some(([a, b]) => s + r + 120 > a && s - r - 120 < b);
     const free = (s: number, r: number) => s - r > sMin && s + r < sMax && !nearTunnel(s, r) && taken.every(([t, tr]) => Math.abs(s - t) > r + tr + 150);
-    const hw = ROAD_SPECS[e.kind].halfWidth;
+    const hw = halfWidthOf(e);
 
     // Wsie: przy drogach krajowych i wojewódzkich, liczba zależna od długości.
     if (e.kind === 'national' || e.kind === 'regional') {
@@ -673,7 +673,7 @@ export class SettlementLayer {
     const seed = rng.nextUint32();
     const withHouses = rng.chance(0.5);
     const p = pointAt(host, s);
-    const hw = ROAD_SPECS[host.kind].halfWidth;
+    const hw = halfWidthOf(host);
     const ex = p.x - p.tz * side * (hw + length);
     const ez = p.z + p.tx * side * (hw + length);
     if (this.forestAt(ex, ez) > 0.35) return;
@@ -767,7 +767,7 @@ export class SettlementLayer {
       [dx, dz],
       null,
     );
-    const hostHalf = ROAD_SPECS[host.kind].halfWidth;
+    const hostHalf = halfWidthOf(host);
     const half = ROAD_SPECS.local.halfWidth;
 
     // Długość wzdłuż ulicy i miejsce, w którym trzeba ją uciąć.
@@ -871,7 +871,7 @@ export class SettlementLayer {
 /** Czy punkt (x, z) leży bliżej niż STREET_CLEARANCE od krawędzi którejś z dróg. */
 function tooClose(edges: readonly RoadEdge[], x: number, z: number, half: number): boolean {
   for (const e of edges) {
-    const limit = ROAD_SPECS[e.kind].halfWidth + half + STREET_CLEARANCE;
+    const limit = halfWidthOf(e) + half + STREET_CLEARANCE;
     if (x < e.minX - limit || x > e.maxX + limit || z < e.minZ - limit || z > e.maxZ + limit) continue;
     const l2 = limit * limit;
     for (let k = 0; k < e.count; k++) {
@@ -943,7 +943,7 @@ export function placeSigns(s: Settlement): PlaceSign[] {
       return false;
     });
   const add = (e: RoadEdge, sv0: number, dir: 1 | -1, idx: number) => {
-    const off = ROAD_SPECS[e.kind].halfWidth + 2.5;
+    const off = halfWidthOf(e) + 2.5;
     // Tablica stoi przed miejscowością: jeśli trafia na wylot ulicy, odsuwamy ją dalej od centrum.
     let sv = sv0;
     for (let tries = 0; tries < 12; tries++) {

@@ -73,7 +73,7 @@ describe('zapytanie o drogę', () => {
 });
 
 describe('model jazdy', () => {
-  it('auto rozpędza się do 100 km/h w rozsądnym czasie i osiąga ok. 160 km/h', () => {
+  it('auto rozpędza się do 100 km/h w rozsądnym czasie i osiąga ok. 200 km/h', () => {
     const car = new Vehicle(CAR);
     const ground = flatGround();
     car.place(0, 0, 0, ground);
@@ -84,8 +84,8 @@ describe('model jazdy', () => {
     }
     expect(t100).toBeGreaterThan(6);
     expect(t100).toBeLessThan(11);
-    expect(car.speed * 3.6).toBeGreaterThan(155);
-    expect(car.speed * 3.6).toBeLessThan(161);
+    expect(car.speed * 3.6).toBeGreaterThan(195);
+    expect(car.speed * 3.6).toBeLessThan(201);
   });
 
   it('hamuje ze 100 km/h na mniej niż 60 m i nie zaczyna cofać sama', () => {
@@ -109,7 +109,7 @@ describe('model jazdy', () => {
     expect(Math.abs(car2.speed)).toBeLessThan(0.05);
   });
 
-  it('skręca w prawo klawiszem w prawo, z ograniczonym przyspieszeniem bocznym', () => {
+  it('skręca w prawo klawiszem w prawo, aż do granicy przyczepności opon (nie dalej)', () => {
     const car = new Vehicle(CAR);
     const ground = flatGround();
     car.place(0, 0, 0, ground);
@@ -119,7 +119,9 @@ describe('model jazdy', () => {
     // yaw rośnie w lewo, więc skręt w prawo go zmniejsza; jedziemy w stronę +x.
     expect(car.yaw).toBeLessThan(-0.3);
     expect(car.x).toBeGreaterThan(0);
-    expect(worst).toBeLessThanOrEqual(CAR.maxLateralAccel + 1e-6);
+    // Pełny skręt przy tej prędkości sięga przyczepności (ok. μ·g), ale opony nie dają więcej.
+    expect(worst).toBeGreaterThan(CAR.maxLateralAccel * 0.9);
+    expect(worst).toBeLessThan(9.81 * CAR.grip * 1.1);
   });
 
   it('terenówka: na asfalcie wolniejsza od auta, na trawie wyraźnie szybsza, na gruncie daje radę', () => {
@@ -143,9 +145,9 @@ describe('model jazdy', () => {
     const g = flatGround('grass');
     grass.place(0, 0, 0, g);
     drive(grass, g, FULL, 60);
-    // Trawa spowalnia wyraźnie, ale auto nie grzęźnie: prędkość końcowa to ok. 80% asfaltu.
-    expect(grass.speed * 3.6).toBeGreaterThan(90);
-    expect(grass.speed * 3.6).toBeLessThan(145);
+    // Trawa spowalnia wyraźnie, ale auto nie grzęźnie: prędkość końcowa to ok. 80% asfaltu (200 km/h).
+    expect(grass.speed * 3.6).toBeGreaterThan(110);
+    expect(grass.speed * 3.6).toBeLessThan(170);
 
     // Jedziemy w stronę −z, a teren wznosi się w tę stronę (6%).
     const hill = flatGround('asphalt', 0.06);
@@ -293,8 +295,8 @@ describe('poślizg', () => {
     const g = flatGround('asphalt');
     drive(car, g, FULL, 6);
     let worst = 0;
-    // Zwykły zakręt: kierownica do połowy (ok. 0,3 g), bo pełny skręt przy tej prędkości to już granica przyczepności.
-    drive(car, g, { ...FULL, throttle: 0.5, steer: 0.4 }, 4, () => (worst = Math.max(worst, Math.abs(car.side))));
+    // Zwykły zakręt: lekko skręcona kierownica (ok. 0,3 g); pełny skręt przy tej prędkości to już jazda za granicą przyczepności.
+    drive(car, g, { ...FULL, throttle: 0.5, steer: 0.1 }, 4, () => (worst = Math.max(worst, Math.abs(car.side))));
     expect(car.speed).toBeGreaterThan(15);
     // Próg 0,5 m/s to kąt znoszenia ok. 1° przy ok. 27 m/s.
     expect(worst).toBeLessThan(0.5);

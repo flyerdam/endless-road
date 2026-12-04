@@ -59,59 +59,152 @@ function wheel(radius: number, width: number, tyre: THREE.Material, hub: THREE.M
   return mesh;
 }
 
-/** Motocykl z motocyklistą; całość składa się w zakręty (lean). */
+/** Koło szprychowe z oponą z kostką (motocykl ADV): obręcz, szprychy, piasta i klocki bieżnika. */
+function spokedWheel(radius: number, width: number, mats: { tyre: THREE.Material; rim: THREE.Material; hub: THREE.Material }): THREE.Mesh {
+  const tyre = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, width, 16).rotateZ(Math.PI / 2), mats.tyre);
+  // Kostki bieżnika: dwa przesunięte rzędy klocków na obwodzie.
+  const knobs = 18;
+  for (let i = 0; i < knobs; i++) {
+    const a = (i * Math.PI * 2) / knobs;
+    const x = (i % 2 ? 0.22 : -0.22) * width;
+    add(tyre, box(width * 0.42, 0.035, 0.06, x, radius + 0.01, 0).rotateX(a), mats.tyre);
+  }
+  const rim = radius * 0.78;
+  add(tyre, new THREE.TorusGeometry(rim, 0.018, 4, 18).rotateY(Math.PI / 2), mats.rim);
+  for (let i = 0; i < 12; i++) {
+    const side = i % 2 ? 1 : -1;
+    add(tyre, box(0.008, rim * 0.95, 0.008, side * width * 0.2, rim * 0.48, 0).rotateZ(side * 0.08).rotateX((i * Math.PI * 2) / 12), mats.rim);
+  }
+  add(tyre, new THREE.CylinderGeometry(0.06, 0.06, width * 0.9, 8).rotateZ(Math.PI / 2), mats.hub);
+  add(tyre, new THREE.CylinderGeometry(0.11, 0.11, 0.01, 10).rotateZ(Math.PI / 2).translate(width * 0.36, 0, 0), mats.rim);
+  return tyre;
+}
+
+/**
+ * Motocykl turystyczno-terenowy (ADV) z motocyklistą; całość składa się w zakręty (lean).
+ * Wysoki, z długim skokiem: koło 21″ z przodu, dziób błotnika, owiewka z wysoką szybą,
+ * widlasta dwójka za osłoną, gmole, kufry boczne i centralny.
+ */
 export class MotorcycleModel implements VehicleModel {
   readonly root = new THREE.Group();
   private readonly lean = new THREE.Group();
   private readonly fork = new THREE.Group();
-  private readonly wheels: THREE.Mesh[] = [];
+  private readonly wheels: { mesh: THREE.Mesh; radius: number }[] = [];
   private readonly tail = new THREE.MeshBasicMaterial({ color: '#8e1f22' });
   private spin = 0;
 
   constructor() {
     this.root.rotation.order = 'YXZ';
-    const paint = lambert('#2f6f8f');
+    const paint = lambert('#d9dcd8');
+    const accent = lambert('#c2541f');
     const dark = lambert('#26282b');
+    const black = lambert('#18191b');
     const metal = lambert('#9aa0a4');
-    const jacket = lambert('#3b3f46');
-    const jeans = lambert('#34495e');
+    const alu = lambert('#b7bcbf');
+    const gold = lambert('#c9a03c');
+    const glass = new THREE.MeshLambertMaterial({ color: '#9fb6c4', transparent: true, opacity: 0.45, flatShading: true });
+    const jacket = lambert('#55603f');
+    const pants = lambert('#3d4334');
+    const boots = lambert('#1d1d1f');
     const helmet = lambert('#e9e6df');
+    const head = new THREE.MeshBasicMaterial({ color: '#fff4d6' });
+    const indicator = new THREE.MeshBasicMaterial({ color: '#e8922e' });
     const tyre = lambert('#1f1f21');
+    const L = this.lean;
+    const FRONT = -0.76;
+    const REAR = 0.76;
 
-    // Rama, silnik, bak, siedzenie.
-    add(this.lean, box(0.34, 0.34, 0.6, 0, 0.45, 0.05), metal);
-    add(this.lean, box(0.36, 0.26, 0.55, 0, 0.82, -0.25), paint);
-    add(this.lean, box(0.3, 0.12, 0.62, 0, 0.84, 0.32), dark);
-    add(this.lean, box(0.22, 0.12, 0.5, 0, 0.78, 0.7), paint);
-    add(this.lean, box(0.16, 0.08, 0.04, 0, 0.82, 0.96), this.tail);
-    // Motocyklista: nogi, tułów pochylony do przodu, ręce, kask.
-    for (const x of [-0.17, 0.17]) {
-      add(this.lean, box(0.13, 0.42, 0.13, x, 0.62, 0.05).rotateX(-0.6), jeans);
-      add(this.lean, box(0.12, 0.12, 0.5, x, 1.18, -0.28).rotateX(-0.35), jacket);
+    // Silnik: skrzynia korbowa i dwa cylindry w V (przedni wysunięty do przodu, tylny w górę).
+    add(L, box(0.3, 0.26, 0.46, 0, 0.42, 0.02), metal);
+    add(L, box(0.22, 0.34, 0.18, 0, 0.62, -0.2).rotateX(-0.75), metal);
+    add(L, box(0.26, 0.12, 0.2, 0, 0.78, -0.34).rotateX(-0.75), dark);
+    add(L, box(0.22, 0.34, 0.18, 0, 0.66, 0.12).rotateX(0.55), metal);
+    add(L, box(0.26, 0.12, 0.2, 0, 0.82, 0.2).rotateX(0.55), dark);
+    // Osłona silnika (płyta pod spodem) i gmole po bokach.
+    add(L, box(0.32, 0.03, 0.62, 0, 0.27, -0.02).rotateX(0.12), alu);
+    for (const s of [-1, 1]) {
+      add(L, box(0.03, 0.03, 0.5, s * 0.28, 0.52, -0.2).rotateX(0.5), black);
+      add(L, box(0.03, 0.3, 0.03, s * 0.28, 0.5, -0.42), black);
+      add(L, box(0.1, 0.03, 0.03, s * 0.23, 0.36, -0.42), black);
     }
-    const torso = add(this.lean, box(0.42, 0.62, 0.26, 0, 0, 0), jacket);
-    torso.position.set(0, 1.2, 0.18);
-    torso.rotation.x = -0.45;
-    const head = add(this.lean, new THREE.IcosahedronGeometry(0.16, 0), helmet);
-    head.position.set(0, 1.62, -0.04);
+    // Rama: belki od główki ramy do wahacza, wahacz do tylnego koła.
+    for (const s of [-1, 1]) {
+      add(L, box(0.04, 0.05, 0.75, s * 0.14, 0.82, -0.12).rotateX(0.3), black);
+      add(L, box(0.04, 0.05, 0.62, s * 0.1, 0.42, 0.47).rotateX(-0.12), alu);
+    }
+    // Bak z osłonami bocznymi w kolorze akcentu, siedzenie dwupoziomowe.
+    add(L, box(0.42, 0.26, 0.5, 0, 0.98, -0.2), paint);
+    for (const s of [-1, 1]) add(L, box(0.06, 0.24, 0.42, s * 0.23, 0.9, -0.28).rotateY(s * 0.15), accent);
+    add(L, box(0.32, 0.1, 0.42, 0, 0.97, 0.22), black);
+    add(L, box(0.3, 0.1, 0.34, 0, 1.04, 0.55), black);
+    // Ogon, bagażnik, lampa, tablica.
+    add(L, box(0.24, 0.1, 0.4, 0, 0.98, 0.84), paint);
+    add(L, box(0.36, 0.03, 0.4, 0, 1.06, 0.88), black);
+    add(L, box(0.16, 0.06, 0.04, 0, 0.95, 1.05), this.tail);
+    for (const s of [-1, 1]) add(L, box(0.04, 0.04, 0.04, s * 0.1, 0.9, 1.06), indicator);
+    add(L, box(0.18, 0.12, 0.02, 0, 0.78, 1.08), lambert('#eeeeea'));
+    // Kufry boczne (aluminiowe) i centralny.
+    for (const s of [-1, 1]) {
+      add(L, box(0.18, 0.4, 0.5, s * 0.36, 0.78, 0.68), alu);
+      add(L, box(0.2, 0.05, 0.52, s * 0.36, 0.98, 0.68), black);
+    }
+    add(L, box(0.4, 0.32, 0.36, 0, 1.24, 0.9), alu);
+    add(L, box(0.42, 0.04, 0.38, 0, 1.4, 0.9), black);
+    // Wydech: kolektor pod silnikiem i wysoko poprowadzony tłumik po prawej.
+    add(L, box(0.05, 0.05, 0.6, 0.12, 0.3, 0.2), metal);
+    add(L, new THREE.CylinderGeometry(0.06, 0.07, 0.42, 8).rotateX(Math.PI / 2 - 0.25).translate(0.2, 0.74, 0.58), metal);
+    add(L, new THREE.CylinderGeometry(0.04, 0.04, 0.02, 8).rotateX(Math.PI / 2 - 0.25).translate(0.2, 0.79, 0.79), black);
 
-    // Przód: widelec z kołem i reflektorem skręca razem.
+    // Motocyklista: postawa wyprostowana (ADV), nogi na podnóżkach, ręce na szerokiej kierownicy.
+    for (const s of [-1, 1]) {
+      add(L, box(0.14, 0.14, 0.42, s * 0.19, 1.02, 0.06).rotateX(0.12), pants);
+      add(L, box(0.13, 0.44, 0.13, s * 0.21, 0.72, -0.08).rotateX(0.32), pants);
+      add(L, box(0.13, 0.32, 0.18, s * 0.21, 0.48, -0.08), boots);
+      add(L, box(0.11, 0.11, 0.44, s * 0.27, 1.38, -0.2).rotateX(-0.55), jacket);
+      add(L, box(0.1, 0.08, 0.1, s * 0.34, 1.24, -0.42), boots);
+    }
+    const torso = add(L, box(0.46, 0.62, 0.3, 0, 0, 0), jacket);
+    torso.position.set(0, 1.4, 0.06);
+    torso.rotation.x = -0.18;
+    add(L, box(0.34, 0.1, 0.24, 0, 1.12, 0.12), pants);
+    const helm = add(L, new THREE.IcosahedronGeometry(0.17, 1), helmet);
+    helm.position.set(0, 1.86, -0.04);
+    // Daszek i szyba kasku.
+    add(L, box(0.24, 0.02, 0.16, 0, 1.97, -0.2).rotateX(-0.25), accent);
+    add(L, box(0.2, 0.1, 0.04, 0, 1.86, -0.2), black);
+
+    // Przód skręca razem: widelec USD (złote goleni), dziób błotnika, owiewka, szyba, lampy, kierownica z handbarami.
     this.fork.position.set(0, 0, -0.62);
-    add(this.fork, box(0.08, 0.7, 0.08, -0.1, 0.62, -0.08).rotateX(0.35), metal);
-    add(this.fork, box(0.08, 0.7, 0.08, 0.1, 0.62, -0.08).rotateX(0.35), metal);
-    add(this.fork, box(0.62, 0.05, 0.05, 0, 1.0, 0.05), dark);
-    add(this.fork, box(0.2, 0.18, 0.1, 0, 0.92, -0.18), new THREE.MeshBasicMaterial({ color: '#fff4d6' }));
-    const front = wheel(0.32, 0.12, tyre, metal);
-    front.position.set(0, 0.32, -0.1);
+    const rake = 0.45;
+    for (const s of [-1, 1]) {
+      add(this.fork, box(0.06, 0.62, 0.06, s * 0.11, 0.72, -0.02).rotateX(rake), dark);
+      add(this.fork, box(0.05, 0.34, 0.05, s * 0.11, 0.42, -0.14).rotateX(rake), gold);
+    }
+    add(this.fork, box(0.2, 0.03, 0.42, 0, 0.94, -0.36).rotateX(-0.25), paint);
+    add(this.fork, box(0.38, 0.3, 0.14, 0, 1.12, -0.18).rotateX(0.35), paint);
+    for (const s of [-1, 1]) add(this.fork, box(0.08, 0.07, 0.03, s * 0.06, 1.12, -0.26), head);
+    add(this.fork, box(0.34, 0.36, 0.02, 0, 1.4, -0.08).rotateX(0.5), glass);
+    add(this.fork, box(0.04, 0.04, 0.04, -0.22, 1.08, -0.18), indicator);
+    add(this.fork, box(0.04, 0.04, 0.04, 0.22, 1.08, -0.18), indicator);
+    add(this.fork, box(0.76, 0.03, 0.03, 0, 1.24, 0.1), black);
+    for (const s of [-1, 1]) {
+      add(this.fork, box(0.1, 0.06, 0.12, s * 0.38, 1.25, 0.04), black);
+      add(this.fork, box(0.02, 0.18, 0.02, s * 0.3, 1.34, 0.08), black);
+      add(this.fork, box(0.1, 0.03, 0.06, s * 0.3, 1.44, 0.08), black);
+    }
+    const front = spokedWheel(0.36, 0.09, { tyre, rim: metal, hub: alu });
+    front.position.set(0, 0.36, FRONT + 0.62);
     this.fork.add(front);
-    this.lean.add(this.fork);
-    const rear = wheel(0.32, 0.16, tyre, metal);
-    rear.position.set(0, 0.32, 0.72);
-    this.lean.add(rear);
-    this.wheels.push(front, rear);
+    L.add(this.fork);
+    const rear = spokedWheel(0.34, 0.15, { tyre, rim: metal, hub: alu });
+    rear.position.set(0, 0.34, REAR);
+    L.add(rear);
+    this.wheels.push({ mesh: front, radius: 0.36 }, { mesh: rear, radius: 0.34 });
+    // Tylny błotnik nad kołem.
+    add(L, box(0.18, 0.03, 0.4, 0, 0.74, 0.98).rotateX(-0.4), black);
 
-    this.root.add(this.lean);
-    this.root.add(shadow(0.9, 2.4));
+    this.root.add(L);
+    this.root.add(shadow(1.0, 2.6));
   }
 
   update(car: Vehicle, ox: number, oz: number, dt: number, braking: boolean): void {
@@ -120,8 +213,8 @@ export class MotorcycleModel implements VehicleModel {
     this.lean.rotation.z = car.lean;
     const bump = SURFACES[car.surface].bump * Math.min(1, Math.abs(car.speed) / 8);
     this.lean.position.y = bump * 0.02 * Math.sin(car.distance * 3.1);
-    this.spin = (this.spin + (car.speed * dt) / 0.32) % (Math.PI * 2);
-    for (const w of this.wheels) w.rotation.x = -this.spin;
+    this.spin = (this.spin + car.speed * dt) % 1e4;
+    for (const w of this.wheels) w.mesh.rotation.x = -(this.spin / w.radius) % (Math.PI * 2);
     this.fork.rotation.y = car.wheelAngle;
     this.tail.color.set(braking ? '#ff3b30' : '#8e1f22');
   }
