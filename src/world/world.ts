@@ -38,11 +38,17 @@ export interface World {
 export function createWorld(seed: number, fieldCacheSize = 32): World {
   const terrain = createTerrain(seed);
   const roads = new RoadNetwork(terrain);
-  const settlements = new SettlementLayer(terrain, roads);
+  const forestNoise = createFbm2D(subSeed(seed, 'forest'), { octaves: 3, frequency: 1 / 1100 });
+  const forestAt = (x: number, z: number, h = terrain.heightAt(x, z)) => {
+    if (h < WATER_LEVEL + 2.5 || h > 168) return 0;
+    const n = forestNoise(x, z);
+    // Wyżej las rzednie, a tuż nad wodą go nie ma.
+    return smoothstep(-0.06, 0.22, n) * (1 - smoothstep(130, 168, h)) * smoothstep(WATER_LEVEL + 2.5, WATER_LEVEL + 8, h);
+  };
+  const settlements = new SettlementLayer(terrain, roads, (x, z) => forestAt(x, z));
   const fields = new BoundedCache<string, RoadField>(fieldCacheSize);
   const windows = new BoundedCache<string, RoadEdge[]>(32);
   const buildings = new BoundedCache<string, Building[]>(256);
-  const forestNoise = createFbm2D(subSeed(seed, 'forest'), { octaves: 3, frequency: 1 / 1100 });
 
   const roadsAround = (I: number, J: number) =>
     windows.getOrCreate(`${I},${J}`, () => [...roads.edgesAround(I, J), ...settlements.streetsAround(I, J)]);
@@ -51,7 +57,7 @@ export function createWorld(seed: number, fieldCacheSize = 32): World {
     fields.getOrCreate(`${cx},${cz}`, () => {
       const I = Math.floor((cx * CHUNK_SIZE) / REGION_SIZE);
       const J = Math.floor((cz * CHUNK_SIZE) / REGION_SIZE);
-      return new RoadField(cx * CHUNK_SIZE, cz * CHUNK_SIZE, CHUNK_SIZE, roadsAround(I, J), roads);
+      return new RoadField(cx * CHUNK_SIZE, cz * CHUNK_SIZE, CHUNK_SIZE, roadsAround(I, J), roads, settlements.yardsAround(I, J));
     });
 
   const world: World = {
@@ -84,12 +90,7 @@ export function createWorld(seed: number, fieldCacheSize = 32): World {
       }
       return out;
     },
-    forestAt(x, z, h = terrain.heightAt(x, z)) {
-      if (h < WATER_LEVEL + 2.5 || h > 168) return 0;
-      const n = forestNoise(x, z);
-      // Wyżej las rzednie, a tuż nad wodą go nie ma.
-      return smoothstep(-0.06, 0.22, n) * (1 - smoothstep(130, 168, h)) * smoothstep(WATER_LEVEL + 2.5, WATER_LEVEL + 8, h);
-    },
+    forestAt,
   };
   return world;
 }

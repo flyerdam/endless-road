@@ -5,7 +5,7 @@ import { BARRIER_HALF } from '../src/world/roadProfile';
 import { createWorld } from '../src/world/world';
 import { worldGround, type Ground } from '../src/vehicle/ground';
 import { poseOnEdge, spawnPose } from '../src/vehicle/placement';
-import { CAR, MOTORCYCLE, TRUCK, type SurfaceKind } from '../src/vehicle/specs';
+import { CAR, MOTORCYCLE, OFFROAD, TRUCK, type SurfaceKind } from '../src/vehicle/specs';
 import { NO_INPUT, Vehicle, type DriveInput } from '../src/vehicle/vehicle';
 
 const world = createWorld(seedFromString('mazury'));
@@ -118,6 +118,19 @@ describe('model jazdy', () => {
     expect(car.yaw).toBeLessThan(-0.3);
     expect(car.x).toBeGreaterThan(0);
     expect(worst).toBeLessThanOrEqual(CAR.maxLateralAccel + 1e-6);
+  });
+
+  it('terenówka: na asfalcie wolniejsza od auta, na trawie i gruncie wyraźnie szybsza', () => {
+    const top = (spec: typeof CAR, surface: SurfaceKind) => {
+      const v = new Vehicle(spec);
+      const g = flatGround(surface);
+      v.place(0, 0, 0, g);
+      drive(v, g, FULL, 90);
+      return v.speed * 3.6;
+    };
+    expect(top(OFFROAD, 'asphalt')).toBeLessThan(top(CAR, 'asphalt'));
+    expect(top(OFFROAD, 'grass')).toBeGreaterThan(top(CAR, 'grass') + 20);
+    expect(top(OFFROAD, 'dirt')).toBeGreaterThan(top(CAR, 'dirt') + 5);
   });
 
   it('na trawie jedzie wolniej, a pod górę traci trochę prędkości', () => {
@@ -238,5 +251,55 @@ describe('motocykl i tir', () => {
     drive(truck, g, { ...NO_INPUT, throttle: 0.3 }, 20);
     expect(Math.abs(truck.yaw - t.yaw)).toBeLessThan(0.02);
     expect(dist()).toBeLessThanOrEqual(expected + 1e-6);
+  });
+});
+
+describe('poślizg', () => {
+  const place = (spec = CAR) => {
+    const car = new Vehicle(spec);
+    car.laneAssist = false;
+    car.place(0, 0, 0, flatGround());
+    return car;
+  };
+
+  it('na asfalcie zwykły zakręt nie wywołuje poślizgu', () => {
+    const car = place();
+    const g = flatGround('asphalt');
+    drive(car, g, FULL, 6);
+    let worst = 0;
+    drive(car, g, { ...FULL, throttle: 0.5, steer: 1 }, 4, () => (worst = Math.max(worst, Math.abs(car.side))));
+    expect(car.speed).toBeGreaterThan(15);
+    expect(worst).toBeLessThan(0.3);
+    expect(car.skid).toBe(0);
+  });
+
+  it('na trawie ostry skręt przy dużej prędkości: auto sunie bokiem', () => {
+    const car = place();
+    drive(car, flatGround('asphalt'), FULL, 8);
+    let worst = 0;
+    drive(car, flatGround('grass'), { ...NO_INPUT, steer: 1 }, 1.5, () => (worst = Math.max(worst, Math.abs(car.side))));
+    expect(worst).toBeGreaterThan(1);
+  });
+
+  it('ręczny w zakręcie: tył ucieka, opony piszczą, auto zwalnia', () => {
+    const car = place();
+    const g = flatGround('asphalt');
+    drive(car, g, FULL, 6);
+    const v0 = car.speed;
+    let skid = 0;
+    let side = 0;
+    drive(car, g, { ...NO_INPUT, steer: -1, handbrake: true }, 1, () => {
+      skid = Math.max(skid, car.skid);
+      side = Math.max(side, Math.abs(car.side));
+    });
+    expect(skid).toBeGreaterThan(0.5);
+    expect(side).toBeGreaterThan(1);
+    expect(car.speed).toBeLessThan(v0);
+  });
+
+  it('ostre ruszanie z miejsca: buksowanie (dym spod opon)', () => {
+    const car = place();
+    car.update(DT, FULL, flatGround());
+    expect(car.skid).toBeGreaterThan(0.3);
   });
 });

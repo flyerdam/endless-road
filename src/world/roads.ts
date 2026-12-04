@@ -140,6 +140,13 @@ export function inTunnel(e: RoadEdge, s: number): boolean {
  * TUNNEL_DEPTH (na osi i po obu stronach jezdni), a portale stoją tam, gdzie
  * przekop ma jeszcze PORTAL_DEPTH. Krótsze niż MIN_TUNNEL zostają przekopem.
  */
+/** Wiadukt: nasyp głębszy niż VIADUCT_FILL (m) zastępuje estakada sięgająca do nasypu VIADUCT_END; najkrótsza MIN_VIADUCT. */
+const VIADUCT_FILL = 9;
+const VIADUCT_END = 4;
+const MIN_VIADUCT = 40;
+/** W promieniu VIADUCT_TOWN_GAP od węzła (miasteczko) próg nasypu jest wyższy. */
+const VIADUCT_TOWN_GAP = 700;
+const VIADUCT_FILL_TOWN = 16;
 const TUNNEL_DEPTH = 20;
 const PORTAL_DEPTH = 10;
 const MIN_TUNNEL = 100;
@@ -193,6 +200,118 @@ function crossingsOf(xs: Float64Array, zs: Float64Array, ss: Float64Array, other
     }
   }
   return out;
+}
+
+/**
+ * Ogranicza nachylenie profilu do `grade`, nie ruszając próbek przypiętych
+ * (fixed: pas wyłączenia i włączenia leżący na jezdni autostrady, końce).
+ * Przejście z jezdni autostrady na własny profil łącznicy jest wtedy łagodne.
+ */
+/** Wysokość profilu w miejscu s (interpolacja liniowa). */
+function profileAt(ys: Float64Array, ss: Float64Array, s: number): number {
+  const n = ys.length;
+  let k = 0;
+  while (k < n - 2 && ss[k + 1]! < s) k++;
+  const f = Math.max(0, Math.min(1, (s - ss[k]!) / (ss[k + 1]! - ss[k]! || 1)));
+  return ys[k]! + (ys[k + 1]! - ys[k]!) * f;
+}
+
+/** Największe nachylenie między sąsiednimi próbkami profilu. */
+function steepest(ys: Float64Array, ss: Float64Array): number {
+  let m = 0;
+  for (let k = 1; k < ys.length; k++) m = Math.max(m, Math.abs(ys[k]! - ys[k - 1]!) / Math.max(0.5, ss[k]! - ss[k - 1]!));
+  return m;
+}
+
+function gradePinned(ys: Float64Array, ss: Float64Array, grade: number, fixed: (k: number) => boolean): void {
+  const n = ys.length;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let k = 1; k < n; k++) {
+      if (fixed(k)) continue;
+      const d = (ss[k]! - ss[k - 1]!) * grade;
+      ys[k] = Math.max(ys[k - 1]! - d, Math.min(ys[k - 1]! + d, ys[k]!));
+    }
+    for (let k = n - 2; k >= 0; k--) {
+      if (fixed(k)) continue;
+      const d = (ss[k + 1]! - ss[k]!) * grade;
+      ys[k] = Math.max(ys[k + 1]! - d, Math.min(ys[k + 1]! + d, ys[k]!));
+    }
+  }
+}
+
+/**
+ * Pas wyłączenia i włączenia leży na jezdni autostrady: dopóki oś łącznicy jest
+ * najwyżej GRIP_IN m od osi autostrady, ma dokładnie wysokość jej jezdni (jedna
+ * powierzchnia, bez progu i szczeliny), a odchodząc dalej (do GRIP_OUT) łagodnie
+ * przechodzi we własny profil.
+ */
+const GRIP_IN = 9.15 + 4.25 + 1.5;
+const GRIP_OUT = GRIP_IN + 35;
+
+/**
+ * Wagi „przyklejenia” łącznicy do autostrady `hw` i wysokość jej jezdni w rzucie
+ * każdej próbki. Liczone od końca przy autostradzie (atStart: od początku łącznicy):
+ * waga nie rośnie z powrotem, gdy łącznica raz odejdzie od jezdni (np. pod mostem
+ * przy węźle). Rzut tylko na istniejącą część autostrady (bez przyciętego trzonu).
+ */
+export function highwayGrip(xs: Float64Array, zs: Float64Array, hw: RoadEdge, attachS: number, atStart: boolean, alongMax = GRIP_ALONG): { w: Float64Array; hy: Float64Array } {
+  const n = xs.length;
+  let along = 0;
+  const w = new Float64Array(n);
+  const hy = new Float64Array(n);
+  const lo = Math.max(hw.trimA, attachS - 800);
+  const hi = Math.min(hw.trimB, attachS + 800);
+  let k0 = 0;
+  while (k0 + 1 < hw.count && hw.ss[k0 + 1]! < lo) k0++;
+  let k1 = k0;
+  while (k1 + 1 < hw.count && hw.ss[k1]! < hi) k1++;
+  let prev = 1;
+  for (let q = 0; q < n; q++) {
+    const k = atStart ? q : n - 1 - q;
+    if (prev <= 0) break;
+    const x = xs[k]!;
+    const z = zs[k]!;
+    if (q > 0) {
+      const kp = atStart ? k - 1 : k + 1;
+      along += Math.sqrt((x - xs[kp]!) * (x - xs[kp]!) + (z - zs[kp]!) * (z - zs[kp]!));
+    }
+    let best = Infinity;
+    let by = 0;
+    let atEnd = false;
+    for (let m = k0; m < k1; m++) {
+      const ax = hw.xs[m]!;
+      const az = hw.zs[m]!;
+      const dx = hw.xs[m + 1]! - ax;
+      const dz = hw.zs[m + 1]! - az;
+      const l2 = dx * dx + dz * dz;
+      const tr = l2 > 0 ? ((x - ax) * dx + (z - az) * dz) / l2 : 0;
+      const t = tr < 0 ? 0 : tr > 1 ? 1 : tr;
+      const px = ax + dx * t - x;
+      const pz = az + dz * t - z;
+      const d2 = px * px + pz * pz;
+      if (d2 < best) {
+        best = d2;
+        by = hw.ys[m]! + (hw.ys[m + 1]! - hw.ys[m]!) * t;
+        atEnd = (m === k0 && tr < 0) || (m === k1 - 1 && tr > 1);
+      }
+    }
+    const d = atEnd ? Infinity : Math.sqrt(best);
+    // Łącznica biegnąca dalej wzdłuż autostrady (np. pod jej wiaduktem do placu)
+    // nie jest już pasem na jej jezdni: przyczepność kończy się za pasem.
+    const fa = along <= alongMax ? 1 : along >= alongMax + 60 ? 0 : 1 - smoothstep01((along - alongMax) / 60);
+    const f = Math.min(fa, d <= GRIP_IN ? 1 : d >= GRIP_OUT ? 0 : 1 - smoothstep01((d - GRIP_IN) / (GRIP_OUT - GRIP_IN)));
+    prev = Math.min(prev, f);
+    w[k] = prev;
+    hy[k] = by;
+  }
+  return { w, hy };
+}
+
+/** Do jakiej długości od końca łącznicy (m) jej oś może leżeć na jezdni autostrady (pas + zapas). */
+const GRIP_ALONG = 200;
+
+function smoothstep01(t: number): number {
+  return t * t * (3 - 2 * t);
 }
 
 /** Najmniejsza odległość łuku łącznicy w prawo od osi autostrad, które łączy (m). */
@@ -251,6 +370,8 @@ const PROFILE_ROUNDING = 3;
 export interface RoadEdge {
   id: string;
   kind: RoadKind;
+  /** Nawierzchnia gruntowa (polne i leśne dojazdy); domyślnie asfalt. */
+  surface?: 'dirt';
   /**
    * Końce drogi. Dla dróg sieci to węzły regionów w kolejności kanonicznej
    * (a przed b); dla ulic lokalnych punkty bez sensownego i, j (NaN).
@@ -638,6 +759,43 @@ export class RoadNetwork {
       }
     }
 
+    // Wiadukty: tam, gdzie jezdnia biegnie wysoko nad terenem (zbocze doliny
+    // stromsze, niż pozwala nachylenie drogi), zamiast wielkiego nasypu jest
+    // estakada na filarach. Odcinek zaczyna się, gdzie nasyp przekracza
+    // VIADUCT_FILL, i sięga do miejsc, gdzie spada poniżej VIADUCT_END.
+    const viaducts: [number, number][] = [];
+    {
+      const fill = new Float64Array(n);
+      for (let k = 0; k < n; k++) fill[k] = profile[k]! - this.terrain.heightAt(path.xs[k]!, path.zs[k]!);
+      // Autostrada: tylko z dala od węzłów, bo przy nich do jezdni przylegają
+      // pasy zjazdów i łącznic (sięgają do ok. 0,42 długości krawędzi).
+      const margin = kind === 'highway' ? Math.max(1600, length * 0.45) : 0;
+      const lo = Math.max(flatA + TUNNEL_NODE_GAP, margin);
+      const hi = length - Math.max(flatB + TUNNEL_NODE_GAP, margin);
+      const inTunnelS = (sv: number) => tunnels.some(([a, b]) => sv > a - 30 && sv < b + 30);
+      let k = 0;
+      while (k < n) {
+        // Przy węzłach (miejscowości) estakada tylko nad naprawdę głęboką doliną.
+        const nearNode = Math.min(ss[k]!, length - ss[k]!) < VIADUCT_TOWN_GAP;
+        if (fill[k]! < (nearNode ? VIADUCT_FILL_TOWN : VIADUCT_FILL) || ss[k]! < lo || ss[k]! > hi || inTunnelS(ss[k]!)) {
+          k++;
+          continue;
+        }
+        let a = k;
+        while (a > 0 && fill[a - 1]! >= VIADUCT_END && ss[a - 1]! >= lo && !inTunnelS(ss[a - 1]!)) a--;
+        let b = k;
+        while (b + 1 < n && fill[b + 1]! >= VIADUCT_END && ss[b + 1]! <= hi && !inTunnelS(ss[b + 1]!)) b++;
+        const sa = ss[a]!;
+        const sb = ss[b]!;
+        if (sb - sa >= MIN_VIADUCT) {
+          const last = viaducts[viaducts.length - 1];
+          if (last && sa - last[1] < MIN_VIADUCT) last[1] = sb;
+          else viaducts.push([sa, sb]);
+        }
+        k = b + 1;
+      }
+    }
+
     // Autostrada przelotowa nie kończy się na placu: obie krawędzie stykają się w węźle.
     // Trzon węzła trąbkowego kończy się STEM_CUT m przed węzłem (dalej łącznice).
     const trimA = stemA ? STEM_CUT : pairA ? 0 : this.junctionRadius(i1, j1) * JUNCTION_TRIM;
@@ -658,6 +816,7 @@ export class RoadNetwork {
       trimA,
       trimB,
       ...(tunnels.length > 0 ? { tunnels } : {}),
+      ...(viaducts.length > 0 ? { bridges: viaducts } : {}),
       ...(endA ? { taperA: Math.min(STEM_CUT, length * 0.3) } : {}),
       ...(endB ? { taperB: length - Math.min(STEM_CUT, length * 0.3) } : {}),
       xs: path.xs,
@@ -761,15 +920,13 @@ export class RoadNetwork {
         const yLow = terminal ? terminal.point.y : N.y;
         const y0 = slot.exit ? yHigh : yLow;
         const y1 = slot.exit ? yLow : yHigh;
-        // Przy autostradzie zjazd biegnie razem z jej jezdnią, dalej liniowo do placu.
+        // Przy autostradzie zjazd leży na jej jezdni (ta sama wysokość w rzucie na jej oś),
+        // a odchodząc od niej przechodzi w profil liniowy do placu albo drogi poprzecznej.
+        const grip = highwayGrip(path.xs, path.zs, E, attachS, slot.exit);
         const ys = new Float64Array(n);
         for (let k = 0; k < n; k++) {
           const lin = y0 + (y1 - y0) * (ss[k]! / length);
-          const fromHigh = slot.exit ? ss[k]! : length - ss[k]!;
-          const w = Math.max(0, 1 - fromHigh / 140);
-          const along = (path.xs[k]! - N.x) * p.tx * slot.side + (path.zs[k]! - N.z) * p.tz * slot.side;
-          const hy = samplePoint(E, fromA ? Math.max(0, Math.min(E.length, along)) : E.length - Math.max(0, Math.min(E.length, along))).y;
-          ys[k] = w * hy + (1 - w) * lin;
+          ys[k] = grip.w[k]! * grip.hy[k]! + (1 - grip.w[k]!) * lin;
         }
         const spec = ROAD_SPECS.ramp;
         limitGrade(ys, ss, spec.maxGrade, y0, y1, slot.exit ? 0 : 30, slot.exit ? 30 : 0);
@@ -792,10 +949,24 @@ export class RoadNetwork {
           if (ys[0]! > y0 + 0.05 || ys[n - 1]! > y1 + 0.05) blocked = true;
         }
         if (blocked) continue;
+        // Pas na jezdni autostrady jest przypięty do niej, a dalej profil schodzi
+        // (albo wznosi się) z nachyleniem łącznicy: bez progu na końcu pasa.
+        for (let k = 0; k < n; k++) if (grip.w[k]! > 0) ys[k] = grip.w[k]! * grip.hy[k]! + (1 - grip.w[k]!) * ys[k]!;
+        gradePinned(ys, ss, spec.maxGrade, (k) => k === 0 || k === n - 1 || grip.w[k]! >= 0.999);
         const profile = smooth(ys, PROFILE_ROUNDING);
         profile[0] = y0;
         profile[n - 1] = y1;
         for (let k = 0; k < n; k++) if (profile[k]! < MIN_ROAD_Y) profile[k] = MIN_ROAD_Y;
+        // Wygładzanie nie może odkleić pasa od jezdni autostrady.
+        for (let k = 0; k < n; k++) if (grip.w[k]! > 0) profile[k] = grip.w[k]! * grip.hy[k]! + (1 - grip.w[k]!) * profile[k]!;
+        gradePinned(profile, ss, spec.maxGrade, (k) => k === 0 || k === n - 1 || grip.w[k]! >= 0.999);
+        // Różnicy wysokości nie da się pokonać na tej długości (próg w jezdni): zjazdu nie ma.
+        if (steepest(profile, ss) > spec.maxGrade * 1.5) continue;
+        // Ograniczenie nachylenia mogło obniżyć most: bez prześwitu zjazdu nie ma.
+        if (crossingsOf(path.xs, path.zs, ss, others).some((c) => {
+          const fromPlaza = terminal ? Infinity : slot.exit ? length - c.s : c.s;
+          return fromPlaza >= R + 20 && profileAt(profile, ss, c.s) < c.y + 6.6;
+        })) continue;
         let minX = Infinity;
         let maxX = -Infinity;
         let minZ = Infinity;
@@ -956,6 +1127,18 @@ export class RoadNetwork {
       const loop = dubins(a, w2, { first: 1, second: 1, r1: LOOP_R, r2: LOOP_R });
       return loop ? [...diverge(Xp, LOOP_AT, 1, LOOP_TAPER, LOOP_PARALLEL), ...loop.pts] : null;
     };
+    // Okręgi pętli lewoskrętów (po obu stronach każdego ramienia przelotowego):
+    // łuk łącznicy w prawo omija je z zewnątrz, zamiast przecinać pętlę w poziomie.
+    const loopCenters: [number, number][] = [];
+    for (const A of arms) {
+      if (!partner(A)) continue;
+      for (const away of [1, -1] as const) {
+        const c = onArm(A, LOOP_AT + runLen(LOOP_TAPER, LOOP_PARALLEL), LANE_LAT + LOOP_R, away);
+        loopCenters.push([c[0], c[1]]);
+      }
+    }
+    const clearOfLoops = (pts: readonly [number, number][]) =>
+      pts.every(([x, z]) => loopCenters.every(([cx, cz]) => sqrtLen(x - cx, z - cz) > LOOP_R + LANE_LAT + 4));
     for (const X of arms) {
       for (const Y of arms) {
         if (X === Y || (X.pair && X.pair === Y.pair)) continue;
@@ -987,7 +1170,7 @@ export class RoadNetwork {
             const b = poseOn(Y, d - run, LANE_LAT, 1);
             for (const r of [160, 120, 90]) {
               const mid = dubins(a, b, { first: 1, second: 1, r1: r, r2: r });
-              if (mid && clearOf(mid.pts, [X.e, Y.e], WEDGE_CLEARANCE)) {
+              if (mid && clearOf(mid.pts, [X.e, Y.e], WEDGE_CLEARANCE) && clearOfLoops(mid.pts)) {
                 found = { mid, d };
                 break;
               }
@@ -1094,8 +1277,6 @@ export class RoadNetwork {
         if (stemEnd) end[2] = onArm(T.arm, T.dist, 6, T.away)[2];
         const reachX = S.dist;
         const reachY = T.dist;
-        const srcY = (s: number) => onArm(S.arm, Math.max(0, S.dist + (S.away === -1 ? -s : s)), 0, S.away)[2];
-        const dstY = (sBack: number) => onArm(T.arm, Math.max(0, T.dist + (T.away === 1 ? -sBack : sBack)), 0, T.away)[2];
         const path = sampleHermite(pts, null, null);
         const n = path.xs.length;
         const ss = new Float64Array(n);
@@ -1104,20 +1285,32 @@ export class RoadNetwork {
         const y0 = start[2];
         const y1 = end[2];
         const ys = new Float64Array(n);
+        // Przy obu autostradach łącznica leży na ich jezdni (pasy wyłączenia i włączenia).
+        const g0 = highwayGrip(path.xs, path.zs, S.arm.e, S.arm.fromA ? reachX : S.arm.e.length - reachX, true);
+        const g1 = highwayGrip(path.xs, path.zs, T.arm.e, T.arm.fromA ? reachY : T.arm.e.length - reachY, false);
+        const gripY = (k: number, rest: number) => {
+          let w0 = g0.w[k]!;
+          let w1 = g1.w[k]!;
+          if (w0 + w1 > 1) {
+            const sum = w0 + w1;
+            w0 /= sum;
+            w1 /= sum;
+          }
+          return rest * (1 - w0 - w1) + g0.hy[k]! * w0 + g1.hy[k]! * w1;
+        };
         for (let k = 0; k < n; k++) {
-          // Na pierwszych i ostatnich 140 m łącznica biegnie przy jezdni autostrady (jej wysokość).
           const lin = y0 + (y1 - y0) * (ss[k]! / length);
-          const w0 = Math.max(0, 1 - ss[k]! / 140);
-          const w1 = Math.max(0, 1 - (length - ss[k]!) / 140);
-          const yX = srcY(ss[k]!);
-          const yY = dstY(length - ss[k]!);
-          ys[k] = lin * (1 - w0 - w1) + yX * w0 + yY * w1;
+          ys[k] = gripY(k, lin);
         }
         limitGrade(ys, ss, ROAD_SPECS.ramp.maxGrade, y0, y1, 0, 0);
         // Nad drogą naziemną łącznica wznosi się na most (stożek o nachyleniu łącznicy wokół przecięcia).
         const bridges: [number, number][] = [];
         const grade = ROAD_SPECS.ramp.maxGrade;
-        const crossings = crossingsOf(path.xs, path.zs, ss, tee ? [...under, ...through] : under);
+        // Łącznica przechodzi mostem nad drogami naziemnymi, zjazdami, łącznicami
+        // zbudowanymi wcześniej i autostradami przelotowymi poza tymi, z których
+        // zjeżdża i na które wjeżdża (w nietypowym węźle łącznica potrafi przeciąć
+        // drugą autostradę daleko od jej mostu w węźle, gdzie biegnie po nasypie).
+        const crossings = crossingsOf(path.xs, path.zs, ss, [...under, ...out, ...through]).filter((c) => !(c.half >= ROAD_SPECS.highway.halfWidth && (ss[0]! + 60 > c.s || ss[n - 1]! - 60 < c.s)));
         if (tee) {
           // Plac w węźle (nie jest drogą, więc dodajemy go osobno) i most nad całym środkiem węzła.
           let kMin = 0;
@@ -1139,10 +1332,18 @@ export class RoadNetwork {
         }
         // Gdy most nie mieści się między końcami (przecięcie tuż przy autostradzie), łącznicy nie ma.
         if (ys[0]! > y0 + 0.05 || ys[n - 1]! > y1 + 0.05) continue;
+        for (let k = 0; k < n; k++) if (g0.w[k]! > 0 || g1.w[k]! > 0) ys[k] = gripY(k, ys[k]!);
+        gradePinned(ys, ss, grade, (k) => k === 0 || k === n - 1 || g0.w[k]! >= 0.999 || g1.w[k]! >= 0.999);
         const profile = smooth(ys, PROFILE_ROUNDING);
         profile[0] = y0;
         profile[n - 1] = y1;
         for (let k = 0; k < n; k++) if (profile[k]! < MIN_ROAD_Y) profile[k] = MIN_ROAD_Y;
+        for (let k = 0; k < n; k++) if (g0.w[k]! > 0 || g1.w[k]! > 0) profile[k] = gripY(k, profile[k]!);
+        gradePinned(profile, ss, grade, (k) => k === 0 || k === n - 1 || g0.w[k]! >= 0.999 || g1.w[k]! >= 0.999);
+        if (steepest(profile, ss) > grade * 1.5) continue;
+        // Każde przecięcie musi być mostem z prześwitem: gdy łącznica nie zdąży się
+        // wznieść (np. przecięcie na pasie włączenia przy autostradzie), nie ma jej.
+        if (crossings.some((c) => profileAt(profile, ss, c.s) < c.y + 6.6)) continue;
         if (tee) {
           // Nad środkiem węzła (plac, płyty mostów, drogi naziemne) łącznica biegnie po
           // moście wszędzie tam, gdzie jest wyraźnie nad terenem: bez nasypu w mieście.

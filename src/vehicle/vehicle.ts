@@ -1,7 +1,7 @@
 import type { RoadHit } from '../world/roadField';
 import { BARRIER_HALF, LANE_OFFSETS } from '../world/roadProfile';
 import type { Ground } from './ground';
-import { SURFACES, type SurfaceKind, type VehicleSpec } from './specs';
+import { surfaceFor, type SurfaceKind, type VehicleSpec } from './specs';
 
 /** Sterowanie w jednej klatce. steer: −1 lewo … +1 prawo. */
 export interface DriveInput {
@@ -45,10 +45,12 @@ function approach(value: number, target: number, delta: number): number {
 }
 
 /**
- * Arkadowy model jazdy: prędkość wzdłuż osi pojazdu (bez poślizgu),
+ * Model jazdy: prędkość wzdłuż osi pojazdu i prędkość boczna (poślizg),
  * skręt jak w modelu rowerowym z limitem przyspieszenia bocznego,
- * opory zależne od nawierzchni i grawitacja na zboczach. Wysokość
- * i nachylenie nadwozia biorą się z czterech kół.
+ * opory zależne od nawierzchni i grawitacja na zboczach. Opony utrzymują
+ * pojazd na torze do μ·g przyspieszenia bocznego (μ zależy od opon
+ * i nawierzchni); ponad to i po zaciągnięciu ręcznego pojazd sunie bokiem.
+ * Wysokość i nachylenie nadwozia biorą się z czterech kół.
  *
  * Stan jest we współrzędnych świata (double), niezależnie od floating origin.
  */
@@ -70,6 +72,10 @@ export class Vehicle {
   /** Przyspieszenia do efektów wizualnych (przechył nadwozia). */
   longAccel = 0;
   latAccel = 0;
+  /** Prędkość boczna (poślizg) w prawo od kierunku nadwozia (m/s). */
+  side = 0;
+  /** Pisk opon 0–1: poślizg boczny, ręczny w ruchu albo buksowanie przy ruszaniu (dym, dźwięk). */
+  skid = 0;
 
   laneAssist = true;
   /** Czy asystent pasa właśnie prowadzi pojazd. */
@@ -98,6 +104,8 @@ export class Vehicle {
     this.wheelAngle = 0;
     this.longAccel = 0;
     this.latAccel = 0;
+    this.side = 0;
+    this.skid = 0;
     this.sinceSteer = 10;
     this.barrierSide = 0;
     this.touching = false;
@@ -144,7 +152,7 @@ export class Vehicle {
     }
 
     // --- Ruch wzdłuż osi ---
-    const surf = SURFACES[this.surface];
+    const surf = surfaceFor(spec, this.surface);
     const v = this.speed;
     const vmax = spec.maxSpeed * surf.speedFactor;
     const rolling = spec.rolling * surf.rolling;
@@ -179,9 +187,12 @@ export class Vehicle {
 
     // --- Skręt ---
     const av = Math.abs(nv);
-    const limit = this.steerLimit(av);
+    // Ręczny w ruchu blokuje tylne koła: tył traci przyczepność i ucieka (drift).
+    const handbrakeSlide = input.handbrake && av > 4 && spec.wheels === 4;
+    const limit = handbrakeSlide ? Math.min(spec.maxSteer, this.steerLimit(av) * 1.8) : this.steerLimit(av);
     this.wheelAngle = -this.steer * limit;
     let yawRate = (nv * Math.tan(this.wheelAngle)) / spec.wheelbase;
+    if (handbrakeSlide) yawRate *= 1.4;
 
     this.assistActive = false;
     if (this.laneAssist && !input.autopilot && this.sinceSteer > ASSIST_DELAY && nv > ASSIST_MIN_SPEED && this.surface === 'asphalt') {
@@ -194,15 +205,34 @@ export class Vehicle {
       this.assistLane = null;
     }
 
+    // Prędkość w świecie przed obrotem nadwozia: wzdłuż i w poprzek starego kierunku.
+    const f0 = forwardOf(this.yaw);
+    const wx = f0.x * nv - f0.z * this.side;
+    const wz = f0.z * nv + f0.x * this.side;
     this.yaw = wrapAngle(this.yaw + yawRate * dt);
     const f = forwardOf(this.yaw);
-    this.x += f.x * nv * dt;
-    this.z += f.z * nv * dt;
-    this.distance += av * dt;
+    // Rozkład tej samej prędkości na nowy kierunek: przód i bok (prawo to (−f.z, f.x)).
+    let vf = wx * f.x + wz * f.z;
+    let vl = -wx * f.z + wz * f.x;
+    // Opony kasują prędkość boczną najwyżej z przyspieszeniem μ·g; nadmiar to poślizg.
+    const grip = spec.grip * surf.grip * GRAVITY * (handbrakeSlide ? 0.3 : 1);
+    const cut = grip * dt;
+    vl = Math.abs(vl) <= cut ? 0 : vl - Math.sign(vl) * cut;
+    // Sunięcie bokiem wytraca też prędkość jazdy (opony trą o nawierzchnię).
+    if (vl !== 0) vf = approach(vf, 0, Math.min(Math.abs(vl), 6) * 0.35 * dt);
+    this.x += (f.x * vf - f.z * vl) * dt;
+    this.z += (f.z * vf + f.x * vl) * dt;
+    this.distance += Math.sqrt(vf * vf + vl * vl) * dt;
 
-    this.longAccel = (nv - v) / dt;
-    this.latAccel = nv * yawRate;
-    this.speed = nv;
+    this.longAccel = (vf - v) / dt;
+    this.latAccel = vf * yawRate;
+    this.speed = vf;
+    this.side = vl;
+    // Pisk opon: poślizg boczny, ręczny w ruchu, buksowanie przy ostrym ruszaniu z miejsca.
+    const sliding = Math.min(1, Math.max(0, Math.abs(vl) - 0.5) / 4);
+    const locked = handbrakeSlide ? Math.min(1, av / 15) * 0.8 : 0;
+    const spin = input.throttle > 0.9 && vf >= 0 && vf < 7 && spec.wheels === 4 && !spec.trailer ? (1 - vf / 7) * 0.6 : 0;
+    this.skid = Math.max(sliding, locked, spin);
 
     this.collideBarrier(ground, dt);
     this.collideBuildings(ground);
@@ -316,6 +346,7 @@ export class Vehicle {
         const diff = wrapAngle(yawOf(hit.tx * s, hit.tz * s) - this.yaw);
         this.yaw = wrapAngle(this.yaw + diff * Math.min(1, dt * 10));
         this.speed *= 1 - dt * 0.6;
+        this.side *= 0.6;
       }
     }
     const limit = BARRIER_HALF + this.spec.halfWidth;
@@ -339,6 +370,7 @@ export class Vehicle {
     if (!this.touching) this.speed *= Math.max(0.4, Math.cos(diff));
     this.yaw = wrapAngle(this.yaw + diff * Math.min(1, dt * 10));
     this.speed *= 1 - dt * 0.4;
+    this.side *= 0.6;
     this.touching = true;
   }
 
@@ -355,6 +387,16 @@ export class Vehicle {
       // Pozycja auta w układzie budynku: a wzdłuż (ux, uz), c wzdłuż (vx, vz).
       const dx = this.x - b.x;
       const dz = this.z - b.z;
+      if (b.ux === 0 && b.uz === 0) {
+        // Okrąg: wypychamy promieniowo.
+        const dist = Math.sqrt(dx * dx + dz * dz);
+        const depth = b.w / 2 + r - dist;
+        if (depth <= 0) continue;
+        const nx = dist > 1e-6 ? dx / dist : 1;
+        const nz = dist > 1e-6 ? dz / dist : 0;
+        this.push(nx, nz, depth);
+        continue;
+      }
       const a = dx * b.ux + dz * b.uz;
       const c = dx * b.vx + dz * b.vz;
       const pa = b.w / 2 + r - Math.abs(a);
@@ -374,13 +416,19 @@ export class Vehicle {
         nz = b.vz * s;
         depth = pc;
       }
-      this.x += nx * depth;
-      this.z += nz * depth;
-      const f = forwardOf(this.yaw);
-      const into = -(f.x * nx + f.z * nz) * Math.sign(this.speed);
-      if (into > 0) this.speed *= Math.max(0, 1 - into * 1.2);
-      this.touching = true;
+      this.push(nx, nz, depth);
     }
+  }
+
+  /** Wypchnięcie z przeszkody wzdłuż normalnej (nx, nz) i utrata prędkości zależnie od kąta uderzenia. */
+  private push(nx: number, nz: number, depth: number): void {
+    this.x += nx * depth;
+    this.z += nz * depth;
+    this.side *= 0.5;
+    const f = forwardOf(this.yaw);
+    const into = -(f.x * nx + f.z * nz) * Math.sign(this.speed);
+    if (into > 0) this.speed *= Math.max(0, 1 - into * 1.2);
+    this.touching = true;
   }
 
   /** Wysokość, pochylenie i przechył z czterech kół; nawierzchnia ze środka. */

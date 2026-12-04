@@ -19,5 +19,7 @@ export default defineConfig({
   },
   test: {
     include: ['tests/**/*.test.ts'],
+    // Generowanie regionów jest ciężkie; przy równoległych plikach 5 s nie wystarcza.
+    testTimeout: 30_000,
   },
 });

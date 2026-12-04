@@ -2,6 +2,10 @@ import { smoothstep } from '../core/math';
 import { CHUNK_SIZE, LOD_RESOLUTION } from './constants';
 import { junctionShape } from './junctionGeometry';
 import { inTunnel, onDeck, ROAD_SPECS, widthFactor, type RoadEdge, type RoadKind, type RoadNetwork } from './roads';
+import type { Yard } from './settlements';
+
+/** Skarpa wokół wyrównanego placu zakładu (m). */
+const YARD_EMBANKMENT = 14;
 
 /** Bok kubełka indeksu przestrzennego (m). */
 const BUCKET = 32;
@@ -53,6 +57,8 @@ export interface RoadHit {
   deck: boolean;
   /** Tunel: nad jezdnią jest góra (teren wyżej niż droga), po bokach ściany. */
   tunnel: boolean;
+  /** Droga gruntowa (polny albo leśny dojazd). */
+  dirt: boolean;
 }
 
 /**
@@ -88,6 +94,7 @@ export class RoadField {
     readonly size: number,
     edges: readonly RoadEdge[],
     roads: RoadNetwork,
+    yards: readonly Yard[] = [],
   ) {
     this.nb = Math.ceil(size / BUCKET);
     this.buckets = Array.from({ length: this.nb * this.nb }, () => []);
@@ -128,16 +135,37 @@ export class RoadField {
             if (tb <= e.ss[k]! && e.ss[k]! - tb < reach) endMask |= 1;
           }
         }
-        this.add(e.xs[k]!, e.zs[k]!, e.xs[k + 1]!, e.zs[k + 1]!, e.ys[k]!, e.ys[k + 1]!, inner - spec.halfWidth + half, outer - spec.halfWidth + half, half, KIND_CODE[e.kind], barrier, id, deck, endMask);
+        // Flaga: 1 bariera w pasie rozdziału, 2 droga gruntowa.
+        const flag = barrier ? 1 : e.surface === 'dirt' ? 2 : 0;
+        this.add(e.xs[k]!, e.zs[k]!, e.xs[k + 1]!, e.zs[k + 1]!, e.ys[k]!, e.ys[k + 1]!, inner - spec.halfWidth + half, outer - spec.halfWidth + half, half, KIND_CODE[e.kind], flag, id, deck, endMask);
       }
     }
+    for (const y of yards) this.addYard(y);
     for (const p of pads.values()) {
       // Na rondzie „skrzyżowanie” obejmuje całą jezdnię okrężną.
       const r = junctionShape(roads, p.i, p.j)?.roundabout?.outer ?? roads.junctionRadius(p.i, p.j);
       // Teren spłaszczamy pod całym placem (z wyokrągleniami), a „skrzyżowanie” dla pojazdu to sam plac.
       const inner = (junctionShape(roads, p.i, p.j)?.radius ?? r) + PAD_MARGIN;
-      this.add(p.x, p.z, p.x, p.z, p.y, p.y, inner, inner + PAD_EMBANKMENT, r, KIND_CODE.junction, false, this.nextRoadId++, 0);
+      this.add(p.x, p.z, p.x, p.z, p.y, p.y, inner, inner + PAD_EMBANKMENT, r, KIND_CODE.junction, 0, this.nextRoadId++, 0);
     }
+  }
+
+  /**
+   * Plac zakładu jako „plac skrzyżowania” w kształcie stadionu: odcinek wzdłuż
+   * dłuższego boku z promieniem pół krótszego. Teren pod nim jest płaski na
+   * wysokości końca dojazdu, a pojazd jedzie po betonie.
+   */
+  private addYard(y: Yard): void {
+    const vx = y.ux;
+    const vz = y.uz;
+    const ux = -vz;
+    const uz = vx;
+    const long = Math.max(y.w, y.d);
+    const short = Math.min(y.w, y.d);
+    const [lx, lz] = y.w >= y.d ? [ux, uz] : [vx, vz];
+    const half = (long - short) / 2;
+    const r = short / 2 + 2;
+    this.add(y.x - lx * half, y.z - lz * half, y.x + lx * half, y.z + lz * half, y.y, y.y, r, r + YARD_EMBANKMENT, r, KIND_CODE.junction, 0, this.nextRoadId++, 0);
   }
 
   private add(
@@ -151,7 +179,7 @@ export class RoadField {
     outer: number,
     halfWidth: number,
     kind: number,
-    barrier: boolean,
+    flag: number,
     roadId: number,
     deck: number,
     endMask = 0,
@@ -164,7 +192,7 @@ export class RoadField {
     if (maxX < this.x0 || minX > this.x0 + this.size || maxZ < this.z0 || minZ > this.z0 + this.size) return;
 
     const index = this.segs.length;
-    this.segs.push(ax, az, bx, bz, ay, by, inner, outer, halfWidth, kind, barrier ? 1 : 0, roadId, deck, endMask);
+    this.segs.push(ax, az, bx, bz, ay, by, inner, outer, halfWidth, kind, flag, roadId, deck, endMask);
     const bx0 = this.bucketOf(minX - this.x0);
     const bx1 = this.bucketOf(maxX - this.x0);
     const bz0 = this.bucketOf(minZ - this.z0);
@@ -341,6 +369,7 @@ export class RoadField {
       // W tunelu, jak na moście, po obu stronach jezdni są ściany.
       deck: s[best + 12]! >= 1,
       tunnel: s[best + 12]! === 2,
+      dirt: s[best + 10]! === 2,
     };
   }
 }

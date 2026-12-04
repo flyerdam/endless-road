@@ -13,7 +13,7 @@ const ORBIT_HOLD = 1.5;
 
 /**
  * Kamera jazdy: z tyłu (wygładzone podążanie) albo z kabiny.
- * Przeciąganie myszą obraca kamerę wokół auta; po puszczeniu wraca na miejsce.
+ * Przeciąganie myszą (albo palcem) obraca kamerę wokół auta; po puszczeniu wraca na miejsce.
  */
 export class ChaseCamera {
   view: DriveView = 'chase';
@@ -35,12 +35,34 @@ export class ChaseCamera {
     private readonly camera: THREE.PerspectiveCamera,
     dom: HTMLElement,
   ) {
-    dom.addEventListener('pointerdown', () => (this.dragging = true));
-    window.addEventListener('pointerup', () => (this.dragging = false));
+    // Obrót śledzi jeden wskaźnik (mysz albo palec na ekranie); przesunięcie
+    // liczymy z położenia, bo movementX bywa zerowe dla dotyku.
+    let pointer: number | null = null;
+    let lastX = 0;
+    let lastY = 0;
+    dom.addEventListener('pointerdown', (e) => {
+      if (pointer !== null) return;
+      pointer = e.pointerId;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      this.dragging = true;
+    });
+    const end = (e: PointerEvent) => {
+      if (e.pointerId !== pointer) return;
+      pointer = null;
+      this.dragging = false;
+    };
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
     dom.addEventListener('pointermove', (e) => {
-      if (!this.dragging || !this.active) return;
-      this.orbitYaw = wrapAngle(this.orbitYaw - e.movementX * 0.005);
-      this.orbitPitch = THREE.MathUtils.clamp(this.orbitPitch + e.movementY * 0.004, -0.35, 0.9);
+      if (e.pointerId !== pointer) return;
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      if (!this.active) return;
+      this.orbitYaw = wrapAngle(this.orbitYaw - dx * 0.005);
+      this.orbitPitch = THREE.MathUtils.clamp(this.orbitPitch + dy * 0.004, -0.35, 0.9);
       this.sinceDrag = 0;
     });
   }

@@ -464,6 +464,28 @@ Kolejność: 2.1 i 2.2 (widać od razu na mapie), 2.3, 2.4, 2.5, 2.6, potem 2.7.
 - Tunele: gdzie przekop byłby głębszy niż 20 m (na osi i przy krawędziach), portale przy 10 m, co najmniej 100 m, z dala od węzłów (autostrady 900 m, inne 250 m). Teren nad tunelem zostaje, w środku ściany, sklepienie, chodniki i lampy, na końcach portale. Pojazd i kamera trzymają się jezdni w tunelu, zabudowa i ulice omijają tunele.
 - Zostało: ok. 3% ćwiartek bez zjazdu (zjazd przeciąłby inną drogę, a most się nie mieści; lepiej zakończyć go skrzyżowaniem T na tej drodze).
 
+**Stan (3.12.2026): siedem błędów z seedów „polska” i „kaszuby-8104” (generator v10).**
+- Łącznice jedną bryłą z autostradą: pasy wyłączenia i włączenia są przypięte do wysokości jezdni autostrady (do 200 m wzdłuż, potem łagodne wyjście), a profil łącznicy jest wyrównywany do dopuszczalnego spadku między przypiętymi punktami. Łącznica bardziej stroma niż 1,5× limit albo przechodząca pod inną drogą z prześwitem < 6,6 m nie powstaje. Test: pasy leżą na wysokości autostrady z dokładnością 0,1 m.
+- Skrzyżowania dróg różnych klas mają zaokrąglone wloty (łuki 6–12 m zależnie od klasy) ze skarpą, a linia krawędziowa drogi nadrzędnej jest w wylocie przerwana.
+- Nasypy: drogi krajowe i wojewódzkie idą po terenie, a gdzie nasyp przekroczyłby ok. 9 m, powstaje wiadukt (`bridges`). Test: poza mostami nasyp < 9,5 m.
+- Tunele: siatka terenu jest przecinana na płaszczyźnie portalu (`tunnelPortals.ts`), a uskok przykrywa ściana czołowa ze skrzydłami. Test: żaden trójkąt terenu nie zasłania wlotu na LOD 0 i 1.
+- Miasta: ulice rosną od rynku osiami wzdłuż dróg wylotowych, z odgałęzieniami we wspólnych punktach po obu stronach (siatka zamiast trójkątów). Odrzucane są krzyżówki na mostach i w tunelach, odcinki współliniowe i przecinające autostradę. Każde miasto ma rynek: park z pomnikiem, plac z pomnikiem, plac z ratuszem, albo rondo z pomnikiem na wyspie. Kościoły i sklepy skupiają się przy rynku, bloki rosną na zewnątrz.
+- Wsie i okolica: pola uprawne w pasach o różnej orientacji tam, gdzie jest płasko i bez lasu (`fields.ts`). Zagrody z dojazdami przy polach, domy wzdłuż istniejących dróg, we wsi najwyżej 2 sklepy i bez bloków, leśniczówki z dojazdem w głębi lasu.
+- Podwójne chunki: przy zmianie seeda streaming nie usuwał starych siatek ze sceny. Teraz czyści całą grupę; zszywanie dróg sprawdzane jest na 4 seedach, w tym losowych.
+- Zostało: miasto bez ulic, gdy dojazd prawie w całości jest wiaduktem (np. „mazury” 5,8); drobne przekroczenie tolerancji LOD1 przy ulicy w „tatry-3” (t6,7).
+
+**Stan (4.12.2026): eksploracja, zakłady, fizyka i nowe pojazdy (generator v11).**
+- Zjazdy: pobocze łącznic w kolorze jezdni (bez jasnego pasa).
+- Tunele: fartuchy siatki na granicach chunków są przycinane pod sklepieniem (`tunnelRoofFloor`); test sprawdza wnętrze tunelu na LOD 0–2.
+- Ronda: wyspa jest przeszkodą w kształcie koła, a nie kwadratu (niewidzialna ściana na jezdni ronda).
+- Duże miasta: zawsze rynek, ulice lekko wygięte i z przesunięciami (koniec idealnej siatki), parki w kwartałach, gęstsza zabudowa (kamienice w podwórzach, drugi rząd domów).
+- Eksploracja: drogi gruntowe (koleiny, środek z trawą) do leśnych chatek, domków nad jeziorkami, gospodarstw i leśniczówek, tylko od dróg krajowych i niższych, nigdy od autostrad.
+- Zakłady: ogrodzony plac z bramą i szlabanem, hale, magazyn, biurowiec, zbiorniki lub silosy, komin.
+- Fizyka: poślizg boczny (przyczepność opon i nawierzchni), ręczny wprowadza w poślizg; dym spod opon, kurz na gruncie i trawie (`tireEffects.ts`), pisk opon.
+- Pojazdy: szczegółowe modele auta i terenówki (nadkola, słupki, lusterka, tablice, felgi ze szprychami, kierownica w kabinie), detale tira. Nowa terenówka (klawisz 4) traci na gruncie i trawie dużo mniej niż auto; super auto pod klawiszem 5.
+- Menu: wpisany seed przełącza główny przycisk na „Ruszaj w świat …” (bez Entera), przycisk „Zacznij ten świat od nowa” z potwierdzeniem.
+- Wersja mobilna: przyciski dotykowe (`touchControls.ts`) jako wirtualne klawisze: ◀ ▶, gaz, hamulec, ręczny, pasek akcji (cruise, kamera, mapa, światła, powrót na drogę). Obrót kamery palcem, stuknięcie w pełną mapę przybliża, pełny ekran po starcie, układ HUD dla pionu i poziomu, `?touch=1` wymusza sterowanie dotykowe na komputerze.
+
 **Gotowe gdy:** co kilkadziesiąt km jest duże miasto z ulicami, osiedlami i strefą przemysłową. Drogi krajowe kluczą w górach. Na autostradzie nie ma żadnego skrzyżowania w poziomie. Każde skrzyżowanie drogi krajowej ma pełną geometrię.
 
 ### Etap 3 — Planowanie trasy

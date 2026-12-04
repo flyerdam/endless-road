@@ -64,7 +64,7 @@ export class SignpostView {
     if (cruise && exits.length > 1) {
       const foot = document.createElement('div');
       foot.className = 'signpost-head';
-      foot.textContent = '←/→ wybór kierunku';
+      foot.textContent = document.body.classList.contains('touch') ? '◀/▶ wybór kierunku' : '←/→ wybór kierunku';
       this.root.append(foot);
     }
   }

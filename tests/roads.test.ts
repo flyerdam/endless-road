@@ -5,7 +5,7 @@ import { MID, MIN_ROAD_Y } from '../src/world/regions';
 import { meshHeightAt } from '../src/world/chunkGeometry';
 import { buildRoadGeometry } from '../src/world/roadGeometry';
 import { MAX_ROUTE_DEVIATION } from '../src/world/edgeRouting';
-import { ROAD_SPECS, SAMPLE_SPACING, type RoadEdge, inTunnel, widthFactor } from '../src/world/roads';
+import { ROAD_SPECS, SAMPLE_SPACING, type RoadEdge, inTunnel, onDeck, widthFactor } from '../src/world/roads';
 import { createWorld } from '../src/world/world';
 
 const world = createWorld(seedFromString('mazury'));
@@ -374,4 +374,77 @@ describe('drogi', () => {
       expect(worst, `LOD ${lod}`).toBeLessThanOrEqual(0);
     }
   });
+});
+
+describe('generator v10: zjazdy przy jezdni, wiadukty zamiast nasypów', () => {
+  const w = createWorld(seedFromString('polska'));
+  const ramps = new Map<string, RoadEdge>();
+  const roads = new Map<string, RoadEdge>();
+  for (let J = 4; J <= 8; J++) {
+    for (let I = 2; I <= 6; I++) {
+      for (const e of w.roads.edgesAround(I, J)) roads.set(e.id, e);
+      for (let j = J - 1; j <= J + 1; j++) for (let i = I - 1; i <= I + 1; i++) for (const r of w.roads.rampsOf(i, j)) ramps.set(r.id, r);
+    }
+  }
+
+  it('pas wyłączenia i włączenia leży na jezdni autostrady (jedna bryła), a profil zjazdu nie ma progów', () => {
+    let onLane = 0;
+    for (const r of ramps.values()) {
+      // Autostrada i koniec łącznicy, który do niej przylega (zjazd: początek, wjazd: koniec).
+      const hws: [RoadEdge, boolean][] = [[r.ramp!.highway, r.ramp!.exit], ...(r.ramp!.target ? [[r.ramp!.target.highway, false] as [RoadEdge, boolean]] : [])];
+      for (let k = 0; k < r.count; k++) {
+        for (const [h, atStart] of hws) {
+          // Tylko końce z pasem wyłączenia/włączenia (trzon węzła trąbkowego przechodzi w łącznicę bez pasa).
+          if (!(atStart ? r.growA : r.growB)) continue;
+          // Najbliższy punkt osi autostrady.
+          let best = Infinity;
+          let hy = 0;
+          for (let q = 0; q + 1 < h.count; q++) {
+            // Tylko istniejąca jezdnia (trzon węzła trąbkowego kończy się przed węzłem).
+            if (h.ss[q + 1]! < h.trimA || h.ss[q]! > h.trimB) continue;
+            const ax = h.xs[q]!;
+            const az = h.zs[q]!;
+            const dx = h.xs[q + 1]! - ax;
+            const dz = h.zs[q + 1]! - az;
+            const l2 = dx * dx + dz * dz;
+            const t = l2 > 0 ? Math.max(0, Math.min(1, ((r.xs[k]! - ax) * dx + (r.zs[k]! - az) * dz) / l2)) : 0;
+            const d = Math.hypot(ax + dx * t - r.xs[k]!, az + dz * t - r.zs[k]!);
+            if (d < best) {
+              best = d;
+              hy = h.ys[q]! + (h.ys[q + 1]! - h.ys[q]!) * t;
+            }
+          }
+          // Oś łącznicy na pasie przy jezdni autostrady (do 14 m od jej osi): ta sama wysokość.
+          if (best < 14 && (atStart ? r.ss[k]! < 200 : r.ss[k]! > r.length - 200)) {
+            expect(Math.abs(r.ys[k]! - hy), `${r.id} s=${r.ss[k]!.toFixed(0)}`).toBeLessThan(0.1);
+            onLane++;
+          }
+        }
+        if (k > 0) {
+          const grade = Math.abs(r.ys[k]! - r.ys[k - 1]!) / Math.max(0.5, r.ss[k]! - r.ss[k - 1]!);
+          expect(grade, `${r.id} s=${r.ss[k]!.toFixed(0)}`).toBeLessThan(ROAD_SPECS.ramp.maxGrade * 1.6);
+        }
+      }
+    }
+    expect(onLane).toBeGreaterThan(500);
+  }, 120_000);
+
+  it('drogi krajowe i wojewódzkie nie biegną na wielkich nasypach: nad głęboką doliną jest wiadukt', () => {
+    let viaducts = 0;
+    for (const e of roads.values()) {
+      if (e.kind !== 'national' && e.kind !== 'regional') continue;
+      viaducts += e.bridges?.length ?? 0;
+      for (let k = 0; k < e.count; k += 3) {
+        const s = e.ss[k]!;
+        if (onDeck(e, s) || inTunnel(e, s)) continue;
+        const fill = e.ys[k]! - w.terrain.heightAt(e.xs[k]!, e.zs[k]!);
+        const nearNode = Math.min(s, e.length - s) < 700;
+        expect(fill, `${e.id} s=${s.toFixed(0)}`).toBeLessThan(nearNode ? 16.5 : 9.5);
+      }
+    }
+    expect(viaducts).toBeGreaterThan(0);
+    // Zbocze z ekranu (polska 14002, 24975): estakada zamiast 20-metrowego nasypu.
+    const e = roads.get('3,5|3,6')!;
+    expect(onDeck(e, 3050)).toBe(true);
+  }, 120_000);
 });

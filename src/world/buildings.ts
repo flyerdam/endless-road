@@ -2,7 +2,7 @@ import { hash3, toUnitFloat } from '../core/hash';
 import { Rng } from '../core/prng';
 import type { MeshBuilder } from './meshBuilder';
 import { ROAD_SPECS } from './roads';
-import { pointAt, type Frontage, type Settlement } from './settlements';
+import { pointAt, YARD_GATE, type Frontage, type Settlement, type Yard } from './settlements';
 import { WATER_LEVEL } from './terrain';
 import type { Rgb } from './terrainColors';
 import type { World } from './world';
@@ -13,7 +13,7 @@ import type { World } from './world';
  * zapalić je bez prawdziwych świateł.
  */
 
-export type BuildingType = 'house' | 'tenement' | 'shop' | 'block' | 'church' | 'hall' | 'barn' | 'silo' | 'chimney';
+export type BuildingType = 'house' | 'tenement' | 'shop' | 'block' | 'church' | 'hall' | 'barn' | 'silo' | 'chimney' | 'pier';
 
 export interface Building {
   type: BuildingType;
@@ -80,6 +80,20 @@ const BARN_WALLS: Rgb[] = [
   [122, 82, 56],
   [158, 120, 82],
 ];
+/** Chatki z bali i domki letniskowe. */
+const LOG_WALLS: Rgb[] = [
+  [128, 90, 58],
+  [116, 82, 54],
+  [140, 102, 66],
+];
+const COTTAGE_WALLS: Rgb[] = [
+  [196, 214, 226],
+  [222, 232, 206],
+  [238, 222, 168],
+  [236, 236, 230],
+  [206, 140, 118],
+  [168, 196, 172],
+];
 const WINDOW: Rgb = [58, 72, 88];
 const DOOR: Rgb = [96, 68, 48];
 const STOREY = 2.9;
@@ -92,17 +106,31 @@ interface Ctx {
   grid: Map<string, Building[]>;
   /** Rynek osady (bez zwykłej zabudowy). */
   square: [number, number][] | null;
+  /** Parki osiedlowe (bez zabudowy). */
+  parks: [number, number][][];
+  /** Ile sklepów może jeszcze stanąć w centrum wsi. */
+  villageShops: number;
+  /** Zakład z placem: budynki stoją na wyrównanym placu (dla pola dróg to „plac skrzyżowania”). */
+  yard: boolean;
 }
 
 const GRID = 32;
 
 /** Strefa zabudowy w miejscu (x, z) osady. */
-type Zone = 'core' | 'mid' | 'outer' | 'industry' | 'rural';
+type Zone = 'core' | 'mid' | 'outer' | 'industry' | 'center' | 'rural';
 
+/**
+ * Strefa w miejscu (x, z): miasto rośnie od rynku (śródmieście z kamienicami
+ * i sklepami, dalej bloki, na obrzeżach domy), wieś ma swoje centrum
+ * (kościół, sklep) przy skrzyżowaniu albo pośrodku zabudowy.
+ */
 function zoneOf(s: Settlement, x: number, z: number): Zone {
-  if (s.tier === null || s.tier === 'village') return 'rural';
-  const dx = x - s.x;
-  const dz = z - s.z;
+  if (s.tier === null || s.tier === 'village') {
+    const d = Math.sqrt((x - s.x) * (x - s.x) + (z - s.z) * (z - s.z));
+    return d < Math.min(90, s.radius * 0.4) ? 'center' : 'rural';
+  }
+  const dx = x - (s.market?.x ?? s.x);
+  const dz = z - (s.market?.z ?? s.z);
   const dist = Math.sqrt(dx * dx + dz * dz);
   const d = dist / s.radius;
   if (d > 0.45 && dist > 0) {
@@ -120,11 +148,16 @@ function churchLimit(s: Settlement): number {
 
 /** Budynki osady: wzdłuż jej dróg, a dla zakładów i gospodarstw na działce. */
 export function settlementBuildings(world: World, s: Settlement): Building[] {
-  const ctx: Ctx = { world, rng: new Rng(s.seed ^ 0x6b1d), placed: [], grid: new Map(), square: s.square };
-  if (s.kind === 'factory' && s.lot) placeFactory(ctx, s.lot);
+  const ctx: Ctx = { world, rng: new Rng(s.seed ^ 0x6b1d), placed: [], grid: new Map(), square: s.square, parks: s.parks, villageShops: 2, yard: !!s.yard };
+  if (s.kind === 'factory' && s.lot) placeFactory(ctx, s.lot, s.yard);
   else if (s.kind === 'farm' && s.lot) placeFarm(ctx, s.lot);
+  else if (s.kind === 'lodge' && s.lot) placeLodge(ctx, s.lot);
+  else if (s.kind === 'cabin' && s.lot) placeCabin(ctx, s.lot);
+  else if (s.kind === 'cottages' && s.lot) placeCottages(ctx, s.lot);
   else {
-    if (s.square) placeSquare(ctx, s.square);
+    if (s.square && s.market?.kind === 'hall') placeSquare(ctx, s.square);
+    // Zagrody na końcach dojazdów stawiamy przed zabudową wzdłuż dróg.
+    for (const h of s.homesteads) placeFarm(ctx, h);
     let churches = churchLimit(s);
     for (const f of s.frontages) {
       for (const side of [1, -1]) churches = placeAlong(ctx, s, f, side, churches);
@@ -172,12 +205,13 @@ function insideQuad(q: [number, number][], x: number, z: number): boolean {
 }
 
 /** Typ, odstęp od drogi i przerwa za budynkiem dla strefy (null = luka w zabudowie). */
-function pick(zone: Zone, s: Settlement, rng: Rng, churchOk: boolean): { type: BuildingType; setback: number; gap: number } | null {
+function pick(zone: Zone, s: Settlement, rng: Rng, churchOk: boolean, nearMarket: boolean): { type: BuildingType; setback: number; gap: number } | null {
   const roll = rng.float();
   const big = s.tier === 'metro' || s.tier === 'city';
   switch (zone) {
     case 'core':
-      if (churchOk && roll < 0.05) return { type: 'church', setback: rng.range(6, 12), gap: rng.range(6, 14) };
+      // Kościół (fara) stoi przy rynku albo tuż obok.
+      if (churchOk && roll < (nearMarket ? 0.3 : 0.03)) return { type: 'church', setback: rng.range(6, 12), gap: rng.range(6, 14) };
       // Kamienice i sklepy stoją w pierzei, za chodnikiem (ok. 3 m).
       if (roll < 0.62) return { type: 'tenement', setback: rng.range(3, 3.8), gap: rng.range(0, 1.5) };
       if (roll < 0.92) return { type: 'shop', setback: rng.range(3, 4.5), gap: rng.range(0.5, 3) };
@@ -189,16 +223,21 @@ function pick(zone: Zone, s: Settlement, rng: Rng, churchOk: boolean): { type: B
       if (roll < 0.7) return { type: 'tenement', setback: rng.range(3, 5), gap: rng.range(0.5, 3) };
       return roll < 0.96 ? { type: 'house', setback: rng.range(4, 8), gap: rng.range(3, 8) } : null;
     case 'outer':
-      if (roll < 0.12) return null;
-      if (roll < 0.16) return { type: 'shop', setback: rng.range(3.5, 6), gap: rng.range(4, 10) };
-      return { type: 'house', setback: rng.range(4, 9), gap: rng.range(3, 10) };
+      if (roll < (big ? 0.05 : 0.1)) return null;
+      if (roll < 0.15) return { type: 'shop', setback: rng.range(3.5, 6), gap: rng.range(3, 8) };
+      if (big && roll < 0.24) return { type: 'block', setback: rng.range(8, 12), gap: rng.range(5, 12) };
+      return { type: 'house', setback: rng.range(4, 8), gap: rng.range(2.5, big ? 6 : 8) };
     case 'industry':
       if (roll < 0.6) return { type: 'hall', setback: rng.range(10, 18), gap: rng.range(10, 24) };
       if (roll < 0.68) return { type: 'chimney', setback: rng.range(14, 24), gap: rng.range(6, 14) };
       if (roll < 0.76) return { type: 'silo', setback: rng.range(10, 18), gap: rng.range(4, 10) };
       return null;
+    case 'center':
+      if (churchOk && roll < 0.25) return { type: 'church', setback: rng.range(6, 12), gap: rng.range(6, 12) };
+      if (roll < 0.4) return { type: 'shop', setback: rng.range(3.5, 6), gap: rng.range(3, 8) };
+      if (roll < 0.5) return null;
+      return { type: 'house', setback: rng.range(4, 8), gap: rng.range(2, 6) };
     case 'rural':
-      if (churchOk && roll < 0.12) return { type: 'church', setback: rng.range(5, 10), gap: rng.range(4, 10) };
       if (roll < 0.3) return null;
       return { type: 'house', setback: rng.range(4, 9), gap: rng.range(3, 10) };
   }
@@ -211,7 +250,11 @@ function placeAlong(ctx: Ctx, s: Settlement, f: Frontage, side: number, churches
   while (sv < f.s1) {
     const p = pointAt(f.edge, sv);
     const zone = zoneOf(s, p.x, p.z);
-    const choice = pick(zone, s, rng, churches > 0);
+    const mx = s.market ? p.x - s.market.x : Infinity;
+    const mz = s.market ? p.z - s.market.z : Infinity;
+    let choice = pick(zone, s, rng, churches > 0, mx * mx + mz * mz < 130 * 130);
+    // Wieś ma jeden, dwa sklepy, nie całą ulicę handlową.
+    if (choice?.type === 'shop' && zone === 'center' && ctx.villageShops-- <= 0) choice = { type: 'house', setback: choice.setback + 1, gap: choice.gap + 2 };
     if (!choice) {
       sv += rng.range(8, 22);
       continue;
@@ -229,8 +272,9 @@ function placeAlong(ctx: Ctx, s: Settlement, f: Frontage, side: number, churches
     const off = hw + setback + b.d / 2;
     if (tryPlace(ctx, b, q.x + vx * off, q.z + vz * off, q.tx, q.tz, vx, vz)) {
       if (type === 'church') churches--;
+      placeBehind(ctx, s, zone, b, q, vx, vz, off);
       // We wsi za domem często stoi stodoła.
-      if (type === 'house' && zone === 'rural' && rng.chance(0.3)) {
+      if (type === 'house' && (zone === 'rural' || zone === 'center') && rng.chance(0.3)) {
         const barn = makeBuilding('barn', rng);
         const off2 = off + b.d / 2 + 6 + barn.d / 2;
         tryPlace(ctx, barn, q.x + vx * off2, q.z + vz * off2, q.tx, q.tz, vx, vz);
@@ -239,6 +283,35 @@ function placeAlong(ctx: Ctx, s: Settlement, f: Frontage, side: number, churches
     sv += b.w + gap;
   }
   return churches;
+}
+
+/**
+ * Zabudowa w głębi kwartału za budynkiem przy ulicy: w śródmieściu oficyna
+ * za kamienicą, w dużym mieście drugi blok równolegle do pierwszego. Kwartały
+ * mają 70–140 m głębokości, więc bez tego ich środek byłby pusty.
+ */
+function placeBehind(ctx: Ctx, s: Settlement, zone: Zone, front: Building, q: { x: number; z: number; tx: number; tz: number }, vx: number, vz: number, off: number): void {
+  const { rng } = ctx;
+  const big = s.tier === 'metro' || s.tier === 'city';
+  let back: Building | null = null;
+  let gap = 0;
+  if (zone === 'core' && (front.type === 'tenement' || front.type === 'shop') && rng.chance(big ? 0.55 : 0.3)) {
+    back = makeBuilding('tenement', rng);
+    back.w = Math.min(back.w, front.w);
+    back.d = rng.range(8, 11);
+    back.storeys = Math.max(2, front.storeys - 1);
+    back.walls = back.storeys * STOREY + 0.3;
+    gap = rng.range(6, 10);
+  } else if (big && zone === 'mid' && front.type === 'block' && rng.chance(0.55)) {
+    back = makeBuilding('block', rng);
+    gap = rng.range(16, 24);
+  } else if (big && zone === 'mid' && front.type === 'house' && rng.chance(0.35)) {
+    back = makeBuilding('house', rng);
+    gap = rng.range(8, 14);
+  }
+  if (!back) return;
+  const off2 = off + front.d / 2 + gap + back.d / 2;
+  tryPlace(ctx, back, q.x + vx * off2, q.z + vz * off2, q.tx, q.tz, vx, vz);
 }
 
 function makeBuilding(type: BuildingType, rng: Rng): Building {
@@ -353,7 +426,7 @@ function tryPlace(ctx: Ctx, b: Building, x: number, z: number, ux: number, uz: n
     const px = x + ux * a + vx * c;
     const pz = z + uz * a + vz * c;
     const hit = world.roadAt(px, pz);
-    if (hit && hit.inside > -1.5) return false;
+    if (hit && hit.inside > -1.5 && !(ctx.yard && hit.kind === 'junction')) return false;
     // W strefie autostrady i jej zjazdów (nasypy, węzły) nie stawiamy domów.
     if (hit && (hit.kind === 'highway' || hit.kind === 'ramp')) return false;
     const h = world.heightAt(px, pz);
@@ -362,6 +435,7 @@ function tryPlace(ctx: Ctx, b: Building, x: number, z: number, ux: number, uz: n
   }
   if (lo < WATER_LEVEL + 0.6 || hi - lo > 4) return false;
   if (ctx.square && insideQuad(ctx.square, x, z)) return false;
+  for (const q of ctx.parks) if (insideQuad(q, x, z)) return false;
   const r = 0.5 * Math.sqrt(b.w * b.w + b.d * b.d);
   // Sąsiedzi z indeksu: największy budynek (hala) ma pół przekątnej ok. 35 m.
   const reach = Math.ceil((r + 35) / GRID);
@@ -386,26 +460,70 @@ function tryPlace(ctx: Ctx, b: Building, x: number, z: number, ux: number, uz: n
   return true;
 }
 
-function placeFactory(ctx: Ctx, lot: NonNullable<Settlement['lot']>) {
+function placeFactory(ctx: Ctx, lot: NonNullable<Settlement['lot']>, yard: Yard | undefined) {
   const { rng } = ctx;
-  // u: w głąb działki (od drogi dojazdowej), v: w poprzek.
+  // v: w głąb działki (od drogi dojazdowej), u: w poprzek.
   const vx = lot.ux;
   const vz = lot.uz;
   const ux = -vz;
   const uz = vx;
-  const main = makeBuilding('hall', rng);
-  tryPlace(ctx, main, lot.x, lot.z, ux, uz, vx, vz);
-  const side = rng.chance(0.5) ? 1 : -1;
-  if (rng.chance(0.7)) {
-    const second = makeBuilding('hall', rng);
-    second.w *= 0.6;
-    second.walls *= 0.8;
-    const off = main.w / 2 + 8 + second.w / 2;
-    tryPlace(ctx, second, lot.x + ux * off * side, lot.z + uz * off * side, ux, uz, vx, vz);
+  /** Punkt działki: a w poprzek, c w głąb od środka. */
+  const at = (a: number, c: number): [number, number] => [lot.x + ux * a + vx * c, lot.z + uz * a + vz * c];
+  const put = (b: Building, a: number, c: number) => {
+    const [x, z] = at(a, c);
+    return tryPlace(ctx, b, x, z, ux, uz, vx, vz);
+  };
+  if (!yard) {
+    // Bez placu: hala i komin przy końcu dojazdu (jak dawniej).
+    const main = makeBuilding('hall', rng);
+    put(main, 0, 0);
+    const chimney = makeBuilding(rng.chance(0.6) ? 'chimney' : 'silo', rng);
+    put(chimney, main.w / 2 + 6, main.d / 4);
+    return;
   }
-  const chimney = makeBuilding(rng.chance(0.6) ? 'chimney' : 'silo', rng);
-  const off = -(main.w / 2 + 6) * side;
-  tryPlace(ctx, chimney, lot.x + ux * off + vx * (main.d / 4), lot.z + uz * off + vz * (main.d / 4), ux, uz, vx, vz);
+  const hw = yard.w / 2;
+  const hd = yard.d / 2;
+  const side = rng.chance(0.5) ? 1 : -1;
+  // Hala produkcyjna w głębi placu.
+  const main = makeBuilding('hall', rng);
+  main.w = Math.min(main.w, yard.w * 0.55);
+  main.d = Math.min(main.d, yard.d * 0.42);
+  put(main, -side * (hw - main.w / 2 - 6), hd - main.d / 2 - 6);
+  // Druga hala (magazyn) obok, niższa, czasem z dachem pulpitowym (płaskim).
+  const store = makeBuilding('hall', rng);
+  store.w = Math.min(rng.range(22, 34), yard.w - main.w - 20);
+  store.d = Math.min(rng.range(16, 24), yard.d * 0.4);
+  store.storeys = 2;
+  store.walls = 2 * STOREY + 0.6;
+  store.wall = rng.pick(HALL_WALLS);
+  if (store.w > 12) put(store, side * (hw - store.w / 2 - 6), hd - store.d / 2 - 6);
+  // Biurowiec przy bramie (płaski dach, okna), obok parking.
+  const office = makeBuilding('shop', rng);
+  office.w = rng.range(14, 20);
+  office.d = rng.range(9, 11);
+  office.storeys = rng.int(2, 3);
+  office.walls = office.storeys * STOREY + 0.3;
+  office.wall = rng.pick([
+    [214, 210, 196],
+    [196, 204, 212],
+    [222, 214, 190],
+  ] as Rgb[]);
+  put(office, side * (YARD_GATE / 2 + 6 + office.w / 2), -hd + office.d / 2 + 4);
+  // Zbiorniki albo silosy w rzędzie i komin kotłowni.
+  const tanks = rng.int(2, 4);
+  const tall = rng.chance(0.5);
+  for (let k = 0; k < tanks; k++) {
+    const t = makeBuilding('silo', rng);
+    t.w = t.d = tall ? rng.range(5, 6) : rng.range(8, 10);
+    t.storeys = tall ? 5 : 2;
+    t.walls = t.storeys * STOREY;
+    t.wall = tall ? [200, 204, 206] : [226, 226, 220];
+    put(t, -side * (YARD_GATE / 2 + 6 + t.w / 2 + k * (t.w + 2)), -hd + t.w / 2 + 8);
+  }
+  if (rng.chance(0.75)) {
+    const chimney = makeBuilding('chimney', rng);
+    put(chimney, -side * (hw - 6), -hd + 26);
+  }
 }
 
 function placeFarm(ctx: Ctx, lot: NonNullable<Settlement['lot']>) {
@@ -426,6 +544,122 @@ function placeFarm(ctx: Ctx, lot: NonNullable<Settlement['lot']>) {
     const silo = makeBuilding('silo', rng);
     const o = barn.w / 2 + 6;
     tryPlace(ctx, silo, bx + ux * side * o, bz + uz * side * o, ux, uz, vx, vz);
+  }
+}
+
+/** Leśniczówka: drewniany dom na polanie i szopa obok. */
+function placeLodge(ctx: Ctx, lot: NonNullable<Settlement['lot']>) {
+  const { rng } = ctx;
+  const vx = lot.ux;
+  const vz = lot.uz;
+  const ux = -vz;
+  const uz = vx;
+  const house = makeBuilding('house', rng);
+  house.wall = [150, 112, 76];
+  house.roofColor = [70, 82, 64];
+  tryPlace(ctx, house, lot.x, lot.z, ux, uz, vx, vz);
+  const shed = makeBuilding('barn', rng);
+  shed.w *= 0.6;
+  shed.d *= 0.7;
+  shed.walls *= 0.75;
+  const side = rng.chance(0.5) ? 1 : -1;
+  const o = house.w / 2 + 5 + shed.w / 2;
+  tryPlace(ctx, shed, lot.x + ux * o * side + vx * 4, lot.z + uz * o * side + vz * 4, ux, uz, vx, vz);
+}
+
+/** Leśna chatka: mały dom z bali, drewutnia i wychodek. */
+function placeCabin(ctx: Ctx, lot: NonNullable<Settlement['lot']>) {
+  const { rng } = ctx;
+  const vx = lot.ux;
+  const vz = lot.uz;
+  const ux = -vz;
+  const uz = vx;
+  const cabin = makeBuilding('house', rng);
+  cabin.w = rng.range(6, 8);
+  cabin.d = rng.range(5, 6.5);
+  cabin.storeys = 1;
+  cabin.walls = STOREY + 0.3;
+  cabin.roof = rng.range(2.6, 3.4);
+  cabin.wall = rng.pick(LOG_WALLS);
+  cabin.roofColor = rng.chance(0.5) ? [58, 62, 56] : [92, 70, 52];
+  tryPlace(ctx, cabin, lot.x, lot.z, ux, uz, vx, vz);
+  const side = rng.chance(0.5) ? 1 : -1;
+  const shed = makeBuilding('barn', rng);
+  shed.w = rng.range(3.5, 5);
+  shed.d = 2.6;
+  shed.storeys = 1;
+  shed.walls = 2.1;
+  shed.roof = 1;
+  shed.wall = [104, 78, 52];
+  const o = cabin.w / 2 + 3 + shed.w / 2;
+  tryPlace(ctx, shed, lot.x + ux * o * side + vx * 2, lot.z + uz * o * side + vz * 2, ux, uz, vx, vz);
+  const loo = makeBuilding('barn', rng);
+  loo.w = loo.d = 1.3;
+  loo.storeys = 1;
+  loo.walls = 2.2;
+  loo.roof = 0.6;
+  loo.wall = [118, 88, 60];
+  tryPlace(ctx, loo, lot.x - ux * (o + 2) * side + vx * 9, lot.z - uz * (o + 2) * side + vz * 9, ux, uz, vx, vz);
+}
+
+/**
+ * Domki letniskowe nad jeziorem: kilka małych, kolorowych domków wzdłuż brzegu
+ * (frontem do wody) i drewniany pomost. lot: koniec dojazdu, u w stronę wody.
+ */
+function placeCottages(ctx: Ctx, lot: NonNullable<Settlement['lot']>) {
+  const { rng, world } = ctx;
+  const vx = lot.ux;
+  const vz = lot.uz;
+  const ux = -vz;
+  const uz = vx;
+  let shore = 0;
+  for (let d = 2; d <= 60; d += 1) {
+    if (world.heightAt(lot.x + vx * d, lot.z + vz * d) < WATER_LEVEL + 0.2) {
+      shore = d;
+      break;
+    }
+  }
+  if (shore === 0) return;
+  // Pomost: od brzegu w głąb jeziora.
+  const pier = makeBuilding('pier', rng);
+  const len = rng.range(10, 16);
+  pier.w = 2.4;
+  pier.d = len;
+  pier.walls = 0.35;
+  pier.roof = 0;
+  pier.storeys = 0;
+  pier.wall = [134, 104, 72];
+  const px = lot.x + vx * (shore + len / 2 - 2);
+  const pz = lot.z + vz * (shore + len / 2 - 2);
+  Object.assign(pier, { x: px, z: pz, ux, uz, vx, vz, base: WATER_LEVEL - 2.5, floor: WATER_LEVEL + 0.45 });
+  ctx.placed.push(pier);
+  // Domki w rzędzie wzdłuż brzegu, frontem (stroną −v) do wody.
+  const count = rng.int(2, 5);
+  const back = Math.max(8, shore - 9);
+  for (let k = 0; k < count; k++) {
+    const lat = (k - (count - 1) / 2) * rng.range(14, 20) + rng.range(-3, 3);
+    const c = makeBuilding('house', rng);
+    c.w = rng.range(5, 7);
+    c.d = rng.range(5, 6.5);
+    c.storeys = 1;
+    c.walls = STOREY;
+    c.roof = rng.range(3, 4.2);
+    c.wall = rng.pick(COTTAGE_WALLS);
+    c.roofColor = rng.pick(ROOFS);
+    // Wzdłuż brzegu odległość od wody szukamy na nowo (brzeg nie jest prosty).
+    const bx = lot.x + ux * lat;
+    const bz = lot.z + uz * lat;
+    let s2 = back;
+    for (let d = 0; d <= 50; d += 1) {
+      if (world.heightAt(bx + vx * d, bz + vz * d) < WATER_LEVEL + 0.6) {
+        s2 = d - 8;
+        break;
+      }
+    }
+    // Kilka prób coraz dalej od wody (stromy brzeg, dojazd tuż obok).
+    for (const back2 of [0, 5, 10, 16]) {
+      if (tryPlace(ctx, c, bx + vx * (s2 - back2), bz + vz * (s2 - back2), -ux, -uz, -vx, -vz)) break;
+    }
   }
 }
 
@@ -592,6 +826,16 @@ export function emitBuilding(mb: MeshBuilder, b: Building, ox: number, oz: numbe
       }
       break;
     }
+    case 'pier': {
+      // Pomost: deski na palach (pale do dna jeziora).
+      mb.color(b.wall);
+      box(-hw, hw, -hd, hd, top - 0.35, top);
+      mb.color(b.wall, 0.7);
+      for (let c = -hd + 1; c <= hd - 0.5; c += 3) {
+        for (const a of [-hw + 0.25, hw - 0.25]) box(a - 0.12, a + 0.12, c - 0.12, c + 0.12, b.base, top - 0.35);
+      }
+      break;
+    }
     case 'chimney': {
       // Komin w biało-czerwone pasy, zwężający się ku górze.
       const bands = 6;
@@ -636,6 +880,8 @@ function computeLamps(world: World, s: Settlement): Lamp[] {
   const out: Lamp[] = [];
   const buildings = world.buildingsOf(s);
   for (const f of s.frontages) {
+    // Przy polnych drogach nie ma latarni.
+    if (f.edge.surface === 'dirt') continue;
     const hw = ROAD_SPECS[f.edge.kind].halfWidth;
     let side = 1;
     for (let sv = f.s0 + 10; sv < f.s1; sv += 32) {

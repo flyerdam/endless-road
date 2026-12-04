@@ -8,7 +8,7 @@ import { MIN_ROAD_Y, type RegionNode, type SettlementTier } from './regions';
 import { clampGrade, ROAD_SPECS, sampleHermite, smooth, type RoadEdge, type RoadNetwork } from './roads';
 import { JUNCTION_TRIM } from './roadProfile';
 import { junctionShape } from './junctionGeometry';
-import { planStreets } from './streetPlan';
+import { planStreets, type MarketKind } from './streetPlan';
 import { WATER_LEVEL, type Terrain } from './terrain';
 
 /**
@@ -19,7 +19,33 @@ import { WATER_LEVEL, type Terrain } from './terrain';
  * budynki. Same budynki rozstawia buildings.ts.
  */
 
-export type SettlementKind = 'town' | 'village' | 'factory' | 'farm';
+export type SettlementKind = 'town' | 'village' | 'factory' | 'farm' | 'lodge' | 'cabin' | 'cottages';
+
+/** Działka zabudowań: środek i kierunek „w głąb” (od drogi dojazdowej). */
+export interface Lot {
+  x: number;
+  z: number;
+  ux: number;
+  uz: number;
+}
+
+/**
+ * Ogrodzony plac zakładu: środek, kierunek „w głąb” (od bramy), szerokość
+ * w poprzek i głębokość. Brama jest pośrodku boku od strony dojazdu.
+ */
+export interface Yard {
+  x: number;
+  z: number;
+  /** Wysokość płyty placu (koniec dojazdu): teren pod placem jest wyrównany. */
+  y: number;
+  ux: number;
+  uz: number;
+  w: number;
+  d: number;
+}
+
+/** Szerokość bramy zakładu (m). */
+export const YARD_GATE = 10;
 
 /** Odcinek drogi [s0, s1], wzdłuż którego po obu stronach stoją budynki. */
 export interface Frontage {
@@ -42,9 +68,17 @@ export interface Settlement {
   frontages: Frontage[];
   streets: RoadEdge[];
   /** Zakład: środek działki i kierunek „w głąb” działki. Gospodarstwo: miejsce zabudowań. */
-  lot: { x: number; z: number; ux: number; uz: number } | null;
+  lot: Lot | null;
+  /** Zakład: ogrodzony plac z bramą (brak, gdy się nie mieści). */
+  yard?: Yard;
+  /** Zagrody (dom, stodoła, czasem silos) na końcach dojazdów we wsi. */
+  homesteads: Lot[];
   /** Rynek (cztery narożniki kwartału bez zwykłej zabudowy) albo null. */
   square: [number, number][] | null;
+  /** Parki osiedlowe (kwartały zieleni bez zabudowy). */
+  parks: [number, number][][];
+  /** Centrum miasta: rodzaj rynku i jego środek (od niego miasto rośnie). */
+  market: { kind: MarketKind; x: number; z: number } | null;
   /** Kierunki (jednostkowe) od centrum do stref przemysłowych na obrzeżach. */
   industry: [number, number][];
   /** Obszar, w którym mogą stać budynki tej osady. */
@@ -100,6 +134,8 @@ const TIER_RADIUS: Record<SettlementTier, [number, number]> = {
 /** Odstęp ulicy od innych dróg (poza drogą, z której wychodzi), m poza ich krawędzią. */
 const STREET_CLEARANCE = 14;
 const MIN_STREET = 50;
+/** Najmniejszy odstęp wlotów dojazdów na jedną drogę (m wzdłuż niej). */
+const ENTRY_GAP = 45;
 
 export class SettlementLayer {
   private readonly seed: number;
@@ -108,10 +144,18 @@ export class SettlementLayer {
   private readonly edgeSettlements = new BoundedCache<string, Settlement[]>(512);
   private readonly windows = new BoundedCache<string, Settlement[]>(32);
   private readonly streetWindows = new BoundedCache<string, RoadEdge[]>(32);
+  /**
+   * Wloty dojazdów na drogi w trakcie budowy jednej osady albo krawędzi:
+   * [droga, s]. Nowy dojazd nie wchodzi na drogę bliżej niż ENTRY_GAP od innego.
+   * Lokalne dla jednego wywołania (bez wpływu kolejności budowania na świat).
+   */
+  private entries: [RoadEdge, number][] = [];
 
   constructor(
     private readonly terrain: Terrain,
     private readonly roads: RoadNetwork,
+    /** Gęstość lasu 0–1 (leśniczówki stoją w lesie, zagrody przy polach). */
+    private readonly forestAt: (x: number, z: number) => number = () => 0,
   ) {
     this.seed = subSeed(terrain.seed, 'settlements');
     this.shape = createFbm2D(subSeed(terrain.seed, 'settlements.shape'), { octaves: 2, frequency: 1 / 650 });
@@ -154,7 +198,13 @@ export class SettlementLayer {
     return this.streetWindows.getOrCreate(`${I},${J}`, () => this.around(I, J).flatMap((s) => s.streets));
   }
 
+  /** Place zakładów, które mogą sięgać regionu (I, J) (wyrównany teren pod nimi). */
+  yardsAround(I: number, J: number): Yard[] {
+    return this.around(I, J).flatMap((s) => (s.yard ? [s.yard] : []));
+  }
+
   private buildTown(i: number, j: number): Settlement {
+    this.entries = [];
     const node = this.roads.grid.node(i, j);
     const tier = this.roads.grid.tier(i, j);
     const radius = this.townRadius(i, j);
@@ -188,6 +238,7 @@ export class SettlementLayer {
       uz = dz / len;
     }
     const reach = radius * 1.4 + 300;
+    const shape = this.roads.junctionRadius(i, j) > 0 ? junctionShape(this.roads, i, j) : null;
     const plan = planStreets({
       id,
       seed,
@@ -203,11 +254,28 @@ export class SettlementLayer {
       // Ulice z placu zaczynają się na jego skraju; na rondzie na krawędzi jezdni okrężnej.
       plaza:
         this.roads.junctionRadius(i, j) > 0
-          ? { y: node.y, radius: junctionShape(this.roads, i, j)?.roundabout?.outer ?? this.roads.junctionRadius(i, j) * JUNCTION_TRIM }
+          ? { y: node.y, radius: shape?.roundabout?.outer ?? this.roads.junctionRadius(i, j) * JUNCTION_TRIM }
           : null,
+      roundabout: !!shape?.roundabout,
     });
     const streets = plan.streets;
     for (const st of streets) frontages.push({ edge: st, s0: st.trimA + 7, s1: st.trimB - 7 });
+
+    // Wieś w węźle nie ma siatki ulic: domy stoją wzdłuż dróg, a od nich
+    // odchodzą polne dojazdy do zagród (bliżej i dalej od centrum).
+    const homesteads: Lot[] = [];
+    if (tier === 'village') {
+      const avoid = this.edgesNear(node.x - radius * 2, node.z - radius * 2, node.x + radius * 2, node.z + radius * 2);
+      hosts.forEach((e, n) => {
+        const fromA = e.a.i === i && e.a.j === j;
+        const lanes = rng.int(1, 3);
+        for (let t = 0; t < lanes; t++) {
+          const d = (fromA ? e.trimA : e.length - e.trimB) + 40 + rng.float() * radius * 1.4;
+          const s = fromA ? d : e.length - d;
+          this.addHomestead(`${id}/z${n}.${t}`, e, s, rng, [...avoid, ...streets], streets, homesteads, frontages);
+        }
+      });
+    }
 
     // Strefy przemysłowe: wycinki obrzeży w stronę wybranych wylotów.
     const industry: [number, number][] = [];
@@ -236,7 +304,10 @@ export class SettlementLayer {
       frontages,
       streets,
       lot: null,
+      homesteads,
       square: plan.square,
+      parks: plan.parks,
+      market: tier === 'village' ? null : plan.market,
       industry,
     });
   }
@@ -254,16 +325,19 @@ export class SettlementLayer {
 
   private buildEdgeSettlements(e: RoadEdge): Settlement[] {
     if (e.kind === 'local' || e.kind === 'ramp') return [];
+    this.entries = [];
     const seed = hashN(this.seed, e.a.i, e.a.j, e.b.i, e.b.j);
     const rng = new Rng(seed);
     const out: Settlement[] = [];
     const avoid = this.avoidAlong(e);
-    const sMin = this.townRadius(e.a.i, e.a.j) + 150;
-    const sMax = e.length - this.townRadius(e.b.i, e.b.j) - 150;
+    // Za zasięgiem ulic miasta (sięgają do 1,25 promienia wzdłuż dróg wylotowych).
+    const sMin = this.townRadius(e.a.i, e.a.j) * 1.3 + 150;
+    const sMax = e.length - this.townRadius(e.b.i, e.b.j) * 1.3 - 150;
     /** Zajęte odcinki drogi: [s, promień]. */
     const taken: [number, number][] = [];
     // Nie przy tunelu: zabudowa i wjazdy stałyby w górze nad nim.
-    const nearTunnel = (s: number, r: number) => (e.tunnels ?? []).some(([a, b]) => s + r + 120 > a && s - r - 120 < b);
+    // Ani przy wiadukcie (dom pod estakadą, wjazd z mostu).
+    const nearTunnel = (s: number, r: number) => [...(e.tunnels ?? []), ...(e.bridges ?? [])].some(([a, b]) => s + r + 120 > a && s - r - 120 < b);
     const free = (s: number, r: number) => s - r > sMin && s + r < sMax && !nearTunnel(s, r) && taken.every(([t, tr]) => Math.abs(s - t) > r + tr + 150);
     const hw = ROAD_SPECS[e.kind].halfWidth;
 
@@ -281,19 +355,12 @@ export class SettlementLayer {
         const id = `v${e.id}/${v}`;
         const vr = new Rng(vSeed);
         const streets: RoadEdge[] = [];
-        const nStreets = vr.int(0, 2);
+        const homesteads: Lot[] = [];
+        const extra: Frontage[] = [];
+        // Wieś rośnie wzdłuż drogi; od niej odchodzą dojazdy do zagród przy polach.
+        const nStreets = vr.int(1, 3);
         for (let t = 0; t < nStreets; t++) {
-          const st = this.buildStreet(
-            `${id}/s${t}`,
-            e,
-            s + vr.range(-0.6, 0.6) * r,
-            vr.chance(0.5) ? 1 : -1,
-            vr.range(90, 220),
-            vr.range(-0.2, 0.2),
-            [...avoid, ...streets],
-            vr.nextUint32(),
-          );
-          if (st) streets.push(st);
+          this.addHomestead(`${id}/s${t}`, e, s + vr.range(-0.9, 0.9) * r, vr, [...avoid, ...streets], streets, homesteads, extra);
         }
         out.push(
           this.finish({
@@ -306,10 +373,13 @@ export class SettlementLayer {
             z: p.z,
             y: p.y,
             radius: r,
-            frontages: [{ edge: e, s0: s - r, s1: s + r }, ...streets.map((st) => ({ edge: st, s0: st.trimA + 6, s1: st.length - 4 }))],
+            frontages: [{ edge: e, s0: s - r, s1: s + r }, ...extra],
             streets,
             lot: null,
+            homesteads,
             square: null,
+            parks: [],
+            market: null,
             industry: [],
           }),
         );
@@ -345,6 +415,22 @@ export class SettlementLayer {
       const end = pointAt(drive, drive.length);
       const lx = end.x + end.tx * lotDepth;
       const lz = end.z + end.tz * lotDepth;
+      // Plac zakładu: brama tuż za końcem dojazdu; węższy, jeśli szeroki wchodziłby na inne drogi albo do wody.
+      let yard: Yard | undefined;
+      for (const w of [rng.range(96, 124), 76]) {
+        const d = lotDepth * 2 - 6;
+        const ok = [-0.5, 0, 0.5].every((a) =>
+          [-0.5, 0, 0.5].every((c) => {
+            const x = lx + -end.tz * a * w + end.tx * c * d;
+            const z = lz + end.tx * a * w + end.tz * c * d;
+            return this.terrain.heightAt(x, z) > WATER_LEVEL + 1 && !tooClose(avoid, x, z, 4);
+          }),
+        );
+        if (ok) {
+          yard = { x: lx, z: lz, y: end.y, ux: end.tx, uz: end.tz, w, d };
+          break;
+        }
+      }
       out.push(
         this.finish({
           id,
@@ -355,54 +441,248 @@ export class SettlementLayer {
           x: lx,
           z: lz,
           y: end.y,
-          radius: 70,
+          radius: 80,
           frontages: [],
           streets: [drive],
           lot: { x: lx, z: lz, ux: end.tx, uz: end.tz },
+          ...(yard ? { yard } : {}),
+          homesteads: [],
           square: null,
+          parks: [],
+          market: null,
           industry: [],
         }),
       );
     });
 
-    // Gospodarstwa: zabudowania kawałek od drogi krajowej albo wojewódzkiej.
+    // Gospodarstwa: tam, gdzie jest otwarta przestrzeń (pola), zabudowania
+    // stoją kawałek od drogi, z polnym dojazdem.
     if (e.kind === 'national' || e.kind === 'regional') {
-      const count = rng.int(0, 3);
+      const count = rng.int(0, 4);
       for (let f = 0; f < count; f++) {
         const s = rng.range(sMin, Math.max(sMin, sMax));
         const side = rng.chance(0.5) ? 1 : -1;
         const fSeed = rng.nextUint32();
+        const lane = rng.range(50, 170);
         if (!free(s, 50)) continue;
         const p = pointAt(e, s);
         // Prawa normalna osi to (−tz, tx).
         const ux = -p.tz * side;
         const uz = p.tx * side;
-        const off = hw + 30;
-        const x = p.x + ux * off;
-        const z = p.z + uz * off;
-        if (this.terrain.heightAt(x, z) < WATER_LEVEL + 1.5) continue;
+        // Przyczyna: wokół zagrody są pola, nie las.
+        const fx = p.x + ux * (hw + lane);
+        const fz = p.z + uz * (hw + lane);
+        if (this.forestAt(fx, fz) > 0.3) continue;
+        const id = `g${e.id}/${f}`;
+        const drive = this.buildStreet(id, e, s, side, lane, rng.range(-0.25, 0.25), avoid, fSeed, 40, 'dirt');
+        let lot: Lot;
+        let y = p.y;
+        if (drive) {
+          const end = pointAt(drive, drive.length);
+          lot = { x: end.x + end.tx * 20, z: end.z + end.tz * 20, ux: end.tx, uz: end.tz };
+          y = end.y;
+        } else {
+          const off = hw + 30;
+          lot = { x: p.x + ux * off, z: p.z + uz * off, ux, uz };
+        }
+        if (this.terrain.heightAt(lot.x, lot.z) < WATER_LEVEL + 1.5) continue;
         taken.push([s, 50]);
         out.push(
           this.finish({
-            id: `g${e.id}/${f}`,
+            id,
             kind: 'farm',
             tier: null,
             name: '',
             seed: fSeed,
-            x,
-            z,
-            y: p.y,
+            x: lot.x,
+            z: lot.z,
+            y,
             radius: 40,
             frontages: [],
-            streets: [],
-            lot: { x, z, ux, uz },
+            streets: drive ? [drive] : [],
+            lot,
+            homesteads: [],
             square: null,
+            parks: [],
+            market: null,
+            industry: [],
+          }),
+        );
+      }
+    }
+
+    // Leśniczówki: w głębi lasu, przy drodze przez las, z leśnym dojazdem.
+    if (e.kind !== 'highway') {
+      const tries = Math.min(4, Math.floor(e.length / 1500));
+      for (let f = 0; f < tries; f++) {
+        const s = rng.range(sMin, Math.max(sMin, sMax));
+        const side = rng.chance(0.5) ? 1 : -1;
+        const lSeed = rng.nextUint32();
+        const lane = rng.range(70, 150);
+        if (!rng.chance(0.5) || !free(s, 60)) continue;
+        const p = pointAt(e, s);
+        const ux = -p.tz * side;
+        const uz = p.tx * side;
+        const deep = [0.3, 0.7, 1.1].every((t) => this.forestAt(p.x + ux * (hw + lane * t), p.z + uz * (hw + lane * t)) > 0.55);
+        if (!deep) continue;
+        const id = `l${e.id}/${f}`;
+        const drive = this.buildStreet(id, e, s, side, lane, rng.range(-0.3, 0.3), avoid, lSeed, 30, 'dirt');
+        if (!drive) continue;
+        taken.push([s, 60]);
+        const end = pointAt(drive, drive.length);
+        const lot = { x: end.x + end.tx * 16, z: end.z + end.tz * 16, ux: end.tx, uz: end.tz };
+        out.push(
+          this.finish({
+            id,
+            kind: 'lodge',
+            tier: null,
+            name: placeName(lSeed),
+            seed: lSeed,
+            x: lot.x,
+            z: lot.z,
+            y: end.y,
+            radius: 34,
+            frontages: [],
+            streets: [drive],
+            lot,
+            homesteads: [],
+            square: null,
+            parks: [],
+            market: null,
+            industry: [],
+          }),
+        );
+      }
+    }
+
+    // Miejsca do odkrywania poza zwykłymi drogami: dojazdy gruntowe tylko od
+    // dróg krajowych i wojewódzkich (nigdy od autostrady).
+    if (e.kind === 'national' || e.kind === 'regional') {
+      // Leśne chatki: na końcu długiego, krętego duktu w głębi lasu.
+      const cabins = Math.min(5, Math.floor(e.length / 1200));
+      for (let f = 0; f < cabins; f++) {
+        const s = rng.range(sMin, Math.max(sMin, sMax));
+        const side = rng.chance(0.5) ? 1 : -1;
+        const cSeed = rng.nextUint32();
+        const lane = rng.range(180, 420);
+        const skew = rng.range(-0.45, 0.45);
+        if (!free(s, 60)) continue;
+        const p = pointAt(e, s);
+        const ux = -p.tz * side;
+        const uz = p.tx * side;
+        // Przyczyna: chatka stoi tam, gdzie las ciągnie się daleko od drogi.
+        if (![0.25, 0.5, 0.75, 1].every((t) => this.forestAt(p.x + ux * (hw + lane * t), p.z + uz * (hw + lane * t)) > 0.5)) continue;
+        const id = `c${e.id}/${f}`;
+        const drive = this.buildStreet(id, e, s, side, lane, skew, avoid, cSeed, 24, 'dirt');
+        if (!drive || drive.length < lane * 0.8) continue;
+        taken.push([s, 60]);
+        const end = pointAt(drive, drive.length);
+        const lot = { x: end.x + end.tx * 12, z: end.z + end.tz * 12, ux: end.tx, uz: end.tz };
+        out.push(
+          this.finish({
+            id,
+            kind: 'cabin',
+            tier: null,
+            name: placeName(cSeed),
+            seed: cSeed,
+            x: lot.x,
+            z: lot.z,
+            y: end.y,
+            radius: 26,
+            frontages: [],
+            streets: [drive],
+            lot,
+            homesteads: [],
+            square: null,
+            parks: [],
+            market: null,
+            industry: [],
+          }),
+        );
+      }
+
+      // Domki letniskowe: gdzie niedaleko drogi jest jezioro, polna droga prowadzi
+      // na brzeg, a tam stoi kilka domków i pomost.
+      const lakes = Math.min(6, Math.floor(e.length / 900));
+      for (let f = 0; f < lakes; f++) {
+        const s = rng.range(sMin, Math.max(sMin, sMax));
+        const side = rng.chance(0.5) ? 1 : -1;
+        const kSeed = rng.nextUint32();
+        const skew = rng.range(-0.15, 0.15);
+        if (!free(s, 70)) continue;
+        const p = pointAt(e, s);
+        const ux = -p.tz * side;
+        const uz = p.tx * side;
+        let lake = -1;
+        for (let d = 50; d <= 420; d += 15) {
+          if (this.terrain.heightAt(p.x + ux * (hw + d), p.z + uz * (hw + d)) < WATER_LEVEL - 0.3) {
+            lake = d;
+            break;
+          }
+        }
+        if (lake < 0) continue;
+        const id = `k${e.id}/${f}`;
+        // Dojazd kończy się sam tuż przed wodą (buildStreet ucina go na brzegu).
+        const drive = this.buildStreet(id, e, s, side, lake + 20, skew, avoid, kSeed, 0, 'dirt');
+        if (!drive) continue;
+        const end = pointAt(drive, drive.length);
+        let shore = -1;
+        for (let d = 2; d <= 60; d += 2) {
+          if (this.terrain.heightAt(end.x + end.tx * d, end.z + end.tz * d) < WATER_LEVEL) {
+            shore = d;
+            break;
+          }
+        }
+        if (shore < 0) continue;
+        taken.push([s, 70]);
+        out.push(
+          this.finish({
+            id,
+            kind: 'cottages',
+            tier: null,
+            name: placeName(kSeed),
+            seed: kSeed,
+            x: end.x + end.tx * shore * 0.5,
+            z: end.z + end.tz * shore * 0.5,
+            y: end.y,
+            radius: 55,
+            frontages: [],
+            streets: [drive],
+            lot: { x: end.x, z: end.z, ux: end.tx, uz: end.tz },
+            homesteads: [],
+            square: null,
+            parks: [],
+            market: null,
             industry: [],
           }),
         );
       }
     }
     return out;
+  }
+
+  /**
+   * Polny dojazd od drogi `host` (punkt s, losowa strona) do zagrody przy
+   * polach. Dojazd i zagroda trafiają do list osady; przy dojeździe może stać
+   * kilka domów. Nie powstaje w lesie ani tam, gdzie dojazd się nie mieści.
+   */
+  private addHomestead(id: string, host: RoadEdge, s: number, rng: Rng, avoid: RoadEdge[], streets: RoadEdge[], homesteads: Lot[], frontages: Frontage[]): void {
+    const side = rng.chance(0.5) ? 1 : -1;
+    const length = rng.range(70, 200);
+    const skew = rng.range(-0.3, 0.3);
+    const seed = rng.nextUint32();
+    const withHouses = rng.chance(0.5);
+    const p = pointAt(host, s);
+    const hw = ROAD_SPECS[host.kind].halfWidth;
+    const ex = p.x - p.tz * side * (hw + length);
+    const ez = p.z + p.tx * side * (hw + length);
+    if (this.forestAt(ex, ez) > 0.35) return;
+    const st = this.buildStreet(id, host, s, side, length, skew, avoid, seed, 36, 'dirt');
+    if (!st) return;
+    streets.push(st);
+    const end = pointAt(st, st.length);
+    homesteads.push({ x: end.x + end.tx * 18, z: end.z + end.tz * 18, ux: end.tx, uz: end.tz });
+    if (withHouses && st.length > 110) frontages.push({ edge: st, s0: st.trimA + 8, s1: st.length - 45 });
   }
 
   /** Drogi, od których muszą trzymać się z daleka ulice osad przy krawędzi e. */
@@ -459,8 +739,13 @@ export class SettlementLayer {
     avoid: RoadEdge[],
     seed: number,
     endClearance = 0,
+    surface?: 'dirt',
   ): RoadEdge | null {
     if (s < host.trimA + 20 || s > host.trimB - 20) return null;
+    // Wloty dojazdów na jedną drogę nie tuż obok siebie.
+    if (this.entries.some(([h, t]) => h === host && Math.abs(t - s) < ENTRY_GAP)) return null;
+    // Nie z mostu ani z tunelu.
+    if ([...(host.tunnels ?? []), ...(host.bridges ?? [])].some(([a, b]) => s > a - 40 && s < b + 40)) return null;
     const rng = new Rng(seed);
     const p = pointAt(host, s);
     // Prawa normalna osi to (−tz, tx); skew przechyla ulicę wzdłuż drogi.
@@ -555,7 +840,31 @@ export class SettlementLayer {
     }
     const a: RegionNode = { i: NaN, j: NaN, x: xs[0]!, z: zs[0]!, y: ys[0]! };
     const b: RegionNode = { i: NaN, j: NaN, x: xs[n - 1]!, z: zs[n - 1]!, y: ys[n - 1]! };
-    return { id, kind: 'local', a, b, routes: [], deckA: 0, deckB: Infinity, trimA: hostHalf, trimB: len, xs, zs, ys, ss, count: n, length: len, minX, maxX, minZ, maxZ };
+    this.entries.push([host, s]);
+    return {
+      id,
+      kind: 'local',
+      ...(surface ? { surface } : {}),
+      a,
+      b,
+      routes: [],
+      deckA: 0,
+      deckB: Infinity,
+      trimA: hostHalf,
+      trimB: len,
+      // Wlot na drogę, z której ulica odchodzi: docięty do jej krawędzi, z wyokrągleniem.
+      capA: { edge: host, half: hostHalf },
+      xs,
+      zs,
+      ys,
+      ss,
+      count: n,
+      length: len,
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+    };
   }
 }
 
@@ -574,7 +883,15 @@ function tooClose(edges: readonly RoadEdge[], x: number, z: number, half: number
   return false;
 }
 
-const KIND_LABEL: Record<SettlementKind, string> = { town: 'miasteczko', village: 'wieś', factory: 'zakład', farm: 'gospodarstwo' };
+const KIND_LABEL: Record<SettlementKind, string> = {
+  town: 'miasteczko',
+  village: 'wieś',
+  factory: 'zakład',
+  farm: 'gospodarstwo',
+  lodge: 'leśniczówka',
+  cabin: 'leśna chatka',
+  cottages: 'domki nad jeziorem',
+};
 
 /** Opis rodzaju osady do HUD („miasto”, „miasteczko”, „wieś”…). */
 export function settlementLabel(s: Settlement): string {

@@ -5,22 +5,25 @@ import { limitGrade, onDeck, ROAD_SPECS, sampleHermite, smooth, type RoadEdge } 
 import { WATER_LEVEL, type Terrain } from './terrain';
 
 /**
- * Generator ulic miejscowości (silnik świata v2, krok 2.4): jeden mechanizm
- * dla dużego miasta, miasta, miasteczka i wsi, różniący się parametrami.
+ * Generator ulic miejscowości (generator v10): miasto rośnie od rynku i dróg
+ * wylotowych na zewnątrz, jak w rzeczywistości, zamiast losowej siatki.
  *
- * 1. Siatka w lokalnym układzie (u wzdłuż głównej drogi, v w poprzek):
- *    kwartały rosną od centrum (zwarte śródmieście) ku obrzeżom, a węzły
- *    siatki są przesunięte losowo, tym mocniej, im dalej od centrum.
- * 2. Kształt: węzeł zostaje, jeśli leży w promieniu zmienionym szumem, nie
- *    w wodzie, nie na stromym zboczu i nie przy autostradzie. Węzeł tuż przy
- *    drodze sieci zostaje do niej „przyklejony” (skrzyżowanie T).
- * 3. Odcinki siatki: w środku wszystkie, dalej coraz rzadziej. Odcinek, który
- *    przecina drogę sieci, dzielimy na dwa kończące się na niej; odcinki
- *    przecinające autostradę albo biegnące tuż wzdłuż drogi odrzucamy.
+ * 1. Rynek: kwartał przy głównym skrzyżowaniu, przylegający do najważniejszej
+ *    drogi przez miejscowość (plac z parkiem, z pomnikiem albo z ratuszem).
+ *    Gdy w centrum jest rondo, często to ono jest sercem miasta (pomnik na wyspie).
+ * 2. Kręgosłupy: drogi sieci wychodzące z węzła. Wzdłuż każdej, po obu stronach,
+ *    co długość kwartału odchodzą ulice prostopadłe, a ich kolejne węzły
+ *    („pokolenia”) leżą coraz dalej od drogi. Ulice poprzeczne łączą węzły
+ *    jednego pokolenia, więc kwartały są czworokątami wzdłuż drogi, która
+ *    je wytworzyła. W centrum siatka jest pełna, na obrzeżach rzednie:
+ *    zostają ślepe uliczki dojazdowe do domów.
+ * 3. Węzeł zbyt blisko węzła innej siatki zostaje z nim połączony (siatki
+ *    sąsiednich dróg się zszywają); ulica przecinająca drogę sieci tworzy
+ *    na niej skrzyżowanie, a ulica przecinająca inną ulicę poza węzłem,
+ *    autostradę albo łącznicę nie powstaje.
  * 4. Zostaje tylko to, co łączy się z siecią dróg (BFS od skrzyżowań z nią).
- * 5. Ulice to ciągi odcinków wzdłuż jednej linii siatki. Wysokości węzłów
- *    siatki są wspólne dla wszystkich ulic, które się w nich spotykają, więc
- *    na skrzyżowaniach jezdnie leżą dokładnie na tej samej wysokości.
+ * 5. Ulice to ciągi odcinków wzdłuż jednej linii. Wysokości węzłów są wspólne
+ *    dla wszystkich ulic, które się w nich spotykają.
  *
  * Wszystkie decyzje wynikają z hashy i terenu (+, −, ×, ÷, sqrt).
  */
@@ -33,68 +36,76 @@ export interface StreetPlanOptions {
   z: number;
   radius: number;
   tier: SettlementTier;
-  /** Oś u siatki (jednostkowa), zwykle wzdłuż głównej drogi. */
+  /** Oś u (jednostkowa), zwykle wzdłuż głównej drogi (zachowane dla zgodności). */
   ux: number;
   uz: number;
-  /** Drogi sieci w okolicy: arterie, do których podłączamy ulice, i przeszkody. */
+  /** Drogi sieci w okolicy: kręgosłupy, do których podłączamy ulice, i przeszkody. */
   roads: readonly RoadEdge[];
   terrain: Terrain;
   /** Szum kształtu miejscowości, ok. −1…1. */
   shape: Noise2D;
-  /**
-   * Plac skrzyżowania w centrum (węzeł sieci): wysokość i promień. Ulice mogą
-   * do niego dochodzić między drogami sieci, więc każdy sektor miasta (także
-   * odcięty autostradami) ma połączenie. null dla wsi poza węzłami.
-   */
+  /** Plac skrzyżowania w centrum (węzeł sieci): wysokość i promień; null dla wsi poza węzłami. */
   plaza: { y: number; radius: number } | null;
+  /** Czy skrzyżowanie w centrum jest rondem. */
+  roundabout?: boolean;
   /** Liczniki odrzuceń (diagnostyka, tylko testy). */
   stats?: Record<string, number>;
 }
 
+/** Rodzaj rynku: plac z parkiem, z pomnikiem, z ratuszem, rondo jako centrum albo brak. */
+export type MarketKind = 'park' | 'monument' | 'hall' | 'roundabout' | 'none';
+
 export interface StreetPlan {
   streets: RoadEdge[];
-  /** Rynek: cztery narożniki kwartału bez zabudowy w centrum (albo null). */
+  /** Rynek: cztery narożniki placu (już bez jezdni i chodników) albo null. */
   square: [number, number][] | null;
+  /** Parki osiedlowe: kwartały bez zabudowy (cztery narożniki, już bez jezdni). */
+  parks: [number, number][][];
+  /** Rodzaj rynku i jego środek (od niego liczymy strefy zabudowy). */
+  market: { kind: MarketKind; x: number; z: number };
 }
 
-interface GridParams {
-  /** Długość kwartału w centrum (w poprzek osi u) i na obrzeżach (m). */
-  block: number;
-  outer: number;
-  /** Ile razy kwartał jest dłuższy wzdłuż osi u niż w poprzek. */
-  aspect: number;
-  /** Przesunięcie węzłów siatki: ułamek kwartału w centrum i na obrzeżach. */
-  jitter: number;
-  outerJitter: number;
+interface TownParams {
+  /** Długość kwartału wzdłuż drogi w centrum i na obrzeżach (m). */
+  along: number;
+  alongOuter: number;
+  /** Głębokość kwartału (odstęp kolejnych ulic równoległych do drogi) w centrum i na obrzeżach. */
+  depth: number;
+  depthOuter: number;
   /** Do tej części promienia ulice są wszystkie, dalej coraz rzadsze. */
   full: number;
-  /** Najmniejsze prawdopodobieństwo odcinka na skraju. */
+  /** Najmniejsze prawdopodobieństwo ulicy na skraju. */
   sparse: number;
+  /** Bok rynku (m). */
+  square: number;
+  /** Szansa, że kwartał w pierścieniu śródmieścia jest parkiem, i najwięcej parków. */
+  parkChance: number;
+  parks: number;
+  /** Największe wygięcie linii ulic (przesunięcie wzdłuż drogi na skraju miasta, część promienia). */
+  bend: number;
 }
 
-const GRID: Record<SettlementTier, GridParams> = {
-  metro: { block: 85, outer: 200, aspect: 1.4, jitter: 0.08, outerJitter: 0.3, full: 0.6, sparse: 0.4 },
-  city: { block: 85, outer: 180, aspect: 1.35, jitter: 0.1, outerJitter: 0.3, full: 0.55, sparse: 0.35 },
-  town: { block: 90, outer: 160, aspect: 1.3, jitter: 0.12, outerJitter: 0.3, full: 0.5, sparse: 0.3 },
-  village: { block: 70, outer: 100, aspect: 1.9, jitter: 0.18, outerJitter: 0.3, full: 0.35, sparse: 0.35 },
+const TOWN: Record<Exclude<SettlementTier, 'village'>, TownParams> = {
+  metro: { along: 86, alongOuter: 150, depth: 76, depthOuter: 128, full: 0.72, sparse: 0.55, square: 100, parkChance: 0.09, parks: 5, bend: 0.2 },
+  city: { along: 84, alongOuter: 140, depth: 74, depthOuter: 120, full: 0.64, sparse: 0.48, square: 80, parkChance: 0.07, parks: 3, bend: 0.18 },
+  town: { along: 84, alongOuter: 130, depth: 72, depthOuter: 112, full: 0.45, sparse: 0.32, square: 62, parkChance: 0.04, parks: 1, bend: 0.12 },
 };
 
 /** Odległość od autostrady, w której nie ma ulic (m poza krawędzią jezdni). */
 const HIGHWAY_CLEARANCE = 35;
-/** Węzeł siatki bliżej drogi sieci niż tyle metrów przyklejamy do niej. */
-const SNAP = 32;
 /** Odcinek, którego środek jest tak blisko drogi sieci, biegnie wzdłuż niej: odrzucamy. */
 const PARALLEL = 24;
 const MIN_SEGMENT = 30;
 const BUCKET = 64;
+/** Węzeł bliżej niż tyle metrów od węzła innej linii łączymy z nim (zszywanie siatek). */
+const MERGE = 13;
+/** Najmniejszy odstęp ulicy od innej ulicy, z którą nie ma wspólnego węzła (m). */
+const STREET_GAP = 14;
 
 interface Vertex {
   x: number;
   z: number;
   y: number;
-  /** Indeksy siatki (NaN dla punktów podziału na drogach sieci). */
-  k: number;
-  l: number;
   /** Droga sieci, na której leży węzeł (skrzyżowanie T), i połowa jej szerokości. */
   host: RoadEdge | null;
   hostHalf: number;
@@ -117,10 +128,8 @@ function flatOf(v: Vertex): number {
 interface Segment {
   a: number;
   b: number;
-  /** 0: wzdłuż osi u (linia l stała), 1: wzdłuż v, 2: wylot z placu w centrum. */
-  dir: 0 | 1 | 2;
-  line: number;
-  /** Pozycja na linii (do porządkowania w ciągi). */
+  /** Linia (ciąg odcinków jednej ulicy) i pozycja na niej. */
+  key: string;
   order: number;
 }
 
@@ -244,187 +253,359 @@ function roadY(e: RoadEdge, s: number): number {
   return e.ys[lo]! + (e.ys[hi]! - e.ys[lo]!) * t;
 }
 
-/** Pozycje linii siatki na jednej osi: ±pierwszy/2, a dalej coraz rzadziej. */
-function axisLines(first: number, spacing: (p: number) => number, limit: number): number[] {
-  const pos: number[] = [];
-  for (let p = first / 2; p < limit; p += spacing(p)) pos.push(p);
-  return [...pos.map((p) => -p).reverse(), ...pos];
+/** Odległość punktu od odcinka A–B. */
+function pointSegDist(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const l2 = dx * dx + dz * dz;
+  const t = l2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / l2)) : 0;
+  return dist(px, pz, ax + dx * t, az + dz * t);
+}
+
+/** Droga sieci wychodząca z węzła w centrum: wzdłuż niej rośnie miasto. */
+interface Spine {
+  e: RoadEdge;
+  fromA: boolean;
+  /** Zakres odległości od węzła (wzdłuż drogi), w którym odchodzą ulice. */
+  d0: number;
+  d1: number;
+  half: number;
 }
 
 export function planStreets(o: StreetPlanOptions): StreetPlan {
-  const g = GRID[o.tier];
+  const none: StreetPlan = { streets: [], square: null, parks: [], market: { kind: o.roundabout ? 'roundabout' : 'none', x: o.x, z: o.z } };
+  if (o.tier === 'village') return none;
+  const P = TOWN[o.tier];
   const R = o.radius;
-  const vx = -o.uz;
-  const vz = o.ux;
-  const reach = R * 1.4;
-  const spacing = (p: number) => g.block + (g.outer - g.block) * Math.min(1, Math.abs(p) / R);
-  const us = axisLines(g.block * g.aspect, (p) => spacing(p) * g.aspect, reach);
-  const vs = axisLines(g.block, spacing, reach);
-  const index = new RoadIndex(o.roads, o.x - reach - 300, o.z - reach - 300, o.x + reach + 300, o.z + reach + 300);
+  const index = new RoadIndex(o.roads, o.x - R * 1.5 - 300, o.z - R * 1.5 - 300, o.x + R * 1.5 + 300, o.z + R * 1.5 + 300);
   // Zjazdy traktujemy jak autostradę: ulice ich nie dotykają.
   const isHighway = (e: RoadEdge) => e.kind === 'highway' || e.kind === 'ramp';
   const isArterial = (e: RoadEdge) => e.kind === 'national' || e.kind === 'regional';
   const HW = ROAD_SPECS.highway.halfWidth;
+  const why = (r: string) => {
+    if (o.stats) o.stats[r] = (o.stats[r] ?? 0) + 1;
+  };
+  const limitAt = (x: number, z: number) => 1 + 0.3 * o.shape(x, z);
+  const density = (x: number, z: number) => {
+    const dm = dist(x, z, o.x, o.z) / R;
+    const limit = limitAt(x, z);
+    return dm < P.full ? 1 : Math.max(P.sparse, 1 - ((dm - P.full) / Math.max(0.05, limit - P.full)) * (1 - P.sparse));
+  };
 
-  // 1. Węzły siatki.
   const verts: Vertex[] = [];
-  const at = new Int32Array(us.length * vs.length).fill(-1);
-  for (let k = 0; k < us.length; k++) {
-    for (let l = 0; l < vs.length; l++) {
-      const u = us[k]!;
-      const v = vs[l]!;
-      const d0 = Math.sqrt(u * u + v * v) / R;
-      const jit = g.jitter + (g.outerJitter - g.jitter) * Math.min(1, d0);
-      const ju = (toUnitFloat(hashN(o.seed, k, l, 1)) - 0.5) * 2 * jit * spacing(u) * g.aspect;
-      const jv = (toUnitFloat(hashN(o.seed, k, l, 2)) - 0.5) * 2 * jit * spacing(v);
-      let x = o.x + o.ux * (u + ju) + vx * (v + jv);
-      let z = o.z + o.uz * (u + ju) + vz * (v + jv);
-      const dx = x - o.x;
-      const dz = z - o.z;
-      const d = Math.sqrt(dx * dx + dz * dz) / R;
-      const why = (r: string) => {
-        if (o.stats) o.stats[r] = (o.stats[r] ?? 0) + 1;
-      };
-      if (d > 1 + 0.3 * o.shape(x, z)) {
-        why('v:shape');
-        continue;
-      }
-      if (index.nearest(x, z, HW + HIGHWAY_CLEARANCE, isHighway)) {
-        why('v:highway');
-        continue;
-      }
-      const near = index.nearest(x, z, SNAP, isArterial);
-      let y: number;
-      let host: RoadEdge | null = null;
-      let hs = 0;
-      if (near) {
-        x = near.px;
-        z = near.pz;
-        host = near.e;
-        hs = near.s;
-        y = roadY(near.e, near.s);
-      } else {
-        const t = o.terrain;
-        const h = t.heightAt(x, z);
-        // Suma spadków w dwóch kierunkach: 0,42 to ok. 20% w najgorszym kierunku.
-        const slope = (Math.abs(t.heightAt(x + 20, z) - h) + Math.abs(t.heightAt(x, z + 20) - h)) / 20;
-        if (h < WATER_LEVEL + 1.5 || slope > 0.42) {
-          why(h < WATER_LEVEL + 1.5 ? 'v:water' : 'v:slope');
-          continue;
-        }
-        why('v:ok');
-        y = Math.max(h, MIN_ROAD_Y);
-      }
-      at[k * vs.length + l] = verts.length;
-      verts.push({ x, z, y, k, l, host, hostHalf: host ? ROAD_SPECS[host.kind].halfWidth : 0, hs });
-    }
-  }
-
-  // 2. Odcinki siatki (z podziałem na drogach sieci).
   const segs: Segment[] = [];
-  const addVertexOnRoad = (e: RoadEdge, s: number, x: number, z: number) => {
-    verts.push({ x, z, y: roadY(e, s), k: NaN, l: NaN, host: e, hostHalf: ROAD_SPECS[e.kind].halfWidth, hs: s });
+
+  /** Wysokość wolnego miejsca na węzeł ulic albo NaN (poza miastem, woda, stok, autostrada, tuż przy drodze). */
+  const freeY = (x: number, z: number): number => {
+    if (dist(x, z, o.x, o.z) / R > limitAt(x, z)) return (why('v:shape'), NaN);
+    if (index.nearest(x, z, HW + HIGHWAY_CLEARANCE, isHighway)) return (why('v:highway'), NaN);
+    if (index.nearest(x, z, 16, isArterial)) return (why('v:road'), NaN);
+    const t = o.terrain;
+    const h = t.heightAt(x, z);
+    // Suma spadków w dwóch kierunkach: 0,42 to ok. 20% w najgorszym kierunku.
+    const slope = (Math.abs(t.heightAt(x + 20, z) - h) + Math.abs(t.heightAt(x, z + 20) - h)) / 20;
+    if (h < WATER_LEVEL + 1.5 || slope > 0.42) return (why(h < WATER_LEVEL + 1.5 ? 'v:water' : 'v:slope'), NaN);
+    why('v:ok');
+    return Math.max(h, MIN_ROAD_Y);
+  };
+  const addFree = (x: number, z: number): number => {
+    // Zszywanie: węzeł innej linii tuż obok staje się wspólnym skrzyżowaniem.
+    let best = -1;
+    let bd = MERGE;
+    verts.forEach((v, i) => {
+      if (v.host || v.plaza) return;
+      const d = dist(v.x, v.z, x, z);
+      if (d < bd) {
+        bd = d;
+        best = i;
+      }
+    });
+    if (best >= 0) return best;
+    const y = freeY(x, z);
+    if (Number.isNaN(y)) return -1;
+    verts.push({ x, z, y, host: null, hostHalf: 0 });
+    return verts.length - 1;
+  };
+  const addOnRoad = (e: RoadEdge, s: number): number => {
+    const [x, z] = pointOn(e, s);
+    verts.push({ x, z, y: roadY(e, s), host: e, hostHalf: ROAD_SPECS[e.kind].halfWidth, hs: s });
     return verts.length - 1;
   };
   const length = (a: number, b: number) => dist(verts[a]!.x, verts[a]!.z, verts[b]!.x, verts[b]!.z);
-  const consider = (ia: number, ib: number, dir: 0 | 1 | 2, line: number, order: number) => {
+  /** Czy odcinek A–B koliduje z ulicą, z którą nie dzieli węzła (przecięcie albo biegnie tuż obok). */
+  const clashes = (ia: number, ib: number): boolean => {
     const A = verts[ia]!;
     const B = verts[ib]!;
-    if (A.host && B.host && A.host === B.host) return;
+    for (const sg of segs) {
+      const shared = sg.a === ia || sg.a === ib ? sg.a : sg.b === ia || sg.b === ib ? sg.b : -1;
+      if (shared >= 0) {
+        // Ten sam odcinek już jest albo nowy biegnie po istniejącym (wspólny węzeł, prawie ten sam kierunek).
+        const o1 = shared === sg.a ? sg.b : sg.a;
+        const o2 = shared === ia ? ib : ia;
+        if (o1 === o2) return true;
+        const S = verts[shared]!;
+        const P1 = verts[o1]!;
+        const P2 = verts[o2]!;
+        const ax = P1.x - S.x;
+        const az = P1.z - S.z;
+        const bx = P2.x - S.x;
+        const bz = P2.z - S.z;
+        const cos = (ax * bx + az * bz) / (Math.sqrt((ax * ax + az * az) * (bx * bx + bz * bz)) || 1);
+        if (cos > 0.9) return true;
+        continue;
+      }
+      const C = verts[sg.a]!;
+      const D = verts[sg.b]!;
+      if (segmentsCross(A.x, A.z, B.x, B.z, C, D)) return true;
+      for (const t of [0.25, 0.5, 0.75]) {
+        if (pointSegDist(A.x + (B.x - A.x) * t, A.z + (B.z - A.z) * t, C.x, C.z, D.x, D.z) < STREET_GAP) return true;
+        if (pointSegDist(C.x + (D.x - C.x) * t, C.z + (D.z - C.z) * t, A.x, A.z, B.x, B.z) < STREET_GAP) return true;
+      }
+    }
+    return false;
+  };
+  /** Dodaje ulicę A–B (albo dwie, gdy przecina drogę sieci); false, gdy nie może powstać. */
+  const link = (ia: number, ib: number, key: string, order: number): boolean => {
+    if (ia < 0 || ib < 0 || ia === ib) return (why('s:none'), false);
+    const A = verts[ia]!;
+    const B = verts[ib]!;
+    if (A.host && B.host) return (why('s:hosts'), false);
+    const len = length(ia, ib);
+    if (len < MIN_SEGMENT) return (why('s:short'), false);
     const mx = (A.x + B.x) / 2;
     const mz = (A.z + B.z) / 2;
-    const dm = Math.sqrt((mx - o.x) * (mx - o.x) + (mz - o.z) * (mz - o.z)) / R;
-    const limit = 1 + 0.3 * o.shape(mx, mz);
-    const p = dm < g.full ? 1 : Math.max(g.sparse, 1 - ((dm - g.full) / Math.max(0.05, limit - g.full)) * (1 - g.sparse));
-    if (toUnitFloat(hashN(o.seed, dir, line, order, 3)) >= p) return;
-    if (index.nearest(mx, mz, HW + HIGHWAY_CLEARANCE, isHighway)) return;
-    if (o.terrain.heightAt(mx, mz) < WATER_LEVEL + 1) return;
+    if (index.nearest(mx, mz, HW + HIGHWAY_CLEARANCE, isHighway)) return (why('s:highway'), false);
+    if (o.terrain.heightAt(mx, mz) < WATER_LEVEL + 1) return (why('s:water'), false);
     // Przecięcia z drogami sieci poza samymi końcami odcinka.
-    const cuts = index.crossings(A.x, A.z, B.x, B.z).filter((c) => {
-      const len = length(ia, ib);
-      return c.t * len > 4 && (1 - c.t) * len > 4;
-    });
+    const cuts = index.crossings(A.x, A.z, B.x, B.z).filter((c) => c.t * len > 4 && (1 - c.t) * len > 4);
     // Ulica nie przecina autostrady ani łącznicy (nie ma na nich skrzyżowań).
-    if (cuts.some((c) => c.e.kind === 'highway' || c.e.kind === 'ramp') || cuts.length > 1) return;
+    if (cuts.some((c) => isHighway(c.e)) || cuts.length > 1) return (why('s:cross'), false);
+    // Ani skrzyżowania na wiadukcie lub w tunelu drogi sieci.
+    if (cuts.some((c) => [...(c.e.tunnels ?? []), ...(c.e.bridges ?? [])].some(([a, b]) => c.s > a - 40 && c.s < b + 40))) return (why('s:deck'), false);
+    if (clashes(ia, ib)) return (why('s:clash'), false);
     if (cuts.length === 1) {
       const c = cuts[0]!;
-      const x = A.x + (B.x - A.x) * c.t;
-      const z = A.z + (B.z - A.z) * c.t;
-      const iv = addVertexOnRoad(c.e, c.s, x, z);
-      if (length(ia, iv) >= MIN_SEGMENT) segs.push({ a: ia, b: iv, dir, line, order: order * 2 });
-      if (length(iv, ib) >= MIN_SEGMENT) segs.push({ a: iv, b: ib, dir, line, order: order * 2 + 1 });
-      return;
+      if (c.t * len < MIN_SEGMENT || (1 - c.t) * len < MIN_SEGMENT) return (why('s:short'), false);
+      const iv = addOnRoad(c.e, c.s);
+      segs.push({ a: ia, b: iv, key, order: order * 2 }, { a: iv, b: ib, key, order: order * 2 + 1 });
+      return true;
     }
-    if (length(ia, ib) < MIN_SEGMENT) return;
     // Odcinek biegnący tuż obok drogi sieci (bez skrzyżowania z nią) dublowałby ją.
     const side = index.nearest(mx, mz, PARALLEL, isArterial);
     if (side) {
       // Dozwolone tylko, gdy odcinek odchodzi od tej drogi (skrzyżowanie T), a drugi koniec jest już od niej daleko.
       const free = A.host === side.e ? B : B.host === side.e ? A : null;
-      if (!free || index.nearest(free.x, free.z, PARALLEL, (e) => e === side.e)) return;
+      if (!free || index.nearest(free.x, free.z, PARALLEL, (e) => e === side.e)) return (why('s:parallel'), false);
     }
-    segs.push({ a: ia, b: ib, dir, line, order: order * 2 });
+    segs.push({ a: ia, b: ib, key, order: order * 2 });
+    return true;
   };
-  for (let k = 0; k < us.length; k++) {
-    for (let l = 0; l < vs.length; l++) {
-      const ia = at[k * vs.length + l]!;
-      if (ia < 0) continue;
-      if (k + 1 < us.length && at[(k + 1) * vs.length + l]! >= 0) consider(ia, at[(k + 1) * vs.length + l]!, 0, l, k);
-      if (l + 1 < vs.length && at[k * vs.length + l + 1]! >= 0) consider(ia, at[k * vs.length + l + 1]!, 1, k, l);
-    }
-  }
 
-  // 2b. Wyloty z placu w centrum do najbliższych węzłów siatki w każdym sektorze.
-  if (o.plaza) {
-    const ip = verts.length;
-    verts.push({ x: o.x, z: o.z, y: o.plaza.y, k: NaN, l: NaN, host: null, hostHalf: o.plaza.radius, plaza: true });
-    // Kierunki dróg sieci przy węźle (ich pierwsze ~60 m).
-    const dirs: [number, number][] = [];
-    for (const e of o.roads) {
-      if (e.kind === 'local') continue;
-      for (const [nx, nz, far] of [
-        [e.xs[0]!, e.zs[0]!, Math.min(e.count - 1, 12)],
-        [e.xs[e.count - 1]!, e.zs[e.count - 1]!, Math.max(0, e.count - 13)],
-      ] as const) {
-        if (Math.abs(nx - o.x) > 1 || Math.abs(nz - o.z) > 1) continue;
-        const dx = e.xs[far]! - o.x;
-        const dz = e.zs[far]! - o.z;
-        const len = Math.sqrt(dx * dx + dz * dz) || 1;
-        dirs.push([dx / len, dz / len]);
+  // 1. Kręgosłupy: drogi sieci wychodzące z węzła w centrum (najpierw krajowe).
+  const spines: Spine[] = [];
+  for (const e of o.roads) {
+    if (!isArterial(e)) continue;
+    const atA = Math.abs(e.xs[0]! - o.x) < 1 && Math.abs(e.zs[0]! - o.z) < 1;
+    const atB = Math.abs(e.xs[e.count - 1]! - o.x) < 1 && Math.abs(e.zs[e.count - 1]! - o.z) < 1;
+    if (!atA && !atB) continue;
+    const trim = atA ? e.trimA : e.length - e.trimB;
+    spines.push({ e, fromA: atA, d0: trim + PLAZA_KEEP_OUT + 4, d1: Math.min(R * 1.25, e.length * 0.45), half: ROAD_SPECS[e.kind].halfWidth });
+  }
+  spines.sort((p, q) => (p.e.kind === q.e.kind ? 0 : p.e.kind === 'national' ? -1 : 1) || (p.e.id < q.e.id ? -1 : p.e.id > q.e.id ? 1 : 0));
+  /** Punkt kręgosłupa d m od węzła: położenie, s na drodze i kierunek od węzła. */
+  const spineAt = (sp: Spine, d: number) => {
+    const s = sp.fromA ? d : sp.e.length - d;
+    const [x, z] = pointOn(sp.e, s);
+    const [tx, tz] = tangentAt(sp.e, s);
+    return { x, z, s, tx: sp.fromA ? tx : -tx, tz: sp.fromA ? tz : -tz };
+  };
+
+  // 2. Rynek: kwartał przy najważniejszej drodze tuż za skrzyżowaniem (bez innych dróg,
+  // płaski, nie w wodzie). Przy rondzie w centrum często to ono jest rynkiem.
+  const roll = toUnitFloat(hashN(o.seed, 91));
+  let market: MarketKind = 'none';
+  let sq: { spine: number; side: number; a0: number; depth: number } | null = null;
+  // Duże miasto zawsze ma rynek (plac); rondo bywa sercem tylko miasteczka.
+  if (!(o.roundabout && roll < 0.55 && o.tier === 'town')) {
+    // Najbliżej skrzyżowania, a jeśli tam nie ma miejsca (autostrada, stok),
+    // trochę dalej wzdłuż drogi: wtedy to rynek, a nie węzeł, jest centrum.
+    for (let si = 0; si < spines.length && !sq; si++) {
+      const sp = spines[si]!;
+      for (const [a0, side] of [4, 40, 80, 120, 170, 230, 300, 380].flatMap((d) => [[spines[si]!.d0 + d, 1], [spines[si]!.d0 + d, -1]] as [number, number][])) {
+        if (sq) break;
+        if (a0 + P.square > sp.d1) {
+          why('q:short');
+          continue;
+        }
+        // Rynek nie przy wiadukcie ani tunelu kręgosłupa (tam nie ma wlotów ulic).
+        const s0 = spineAt(sp, a0).s;
+        const s1 = spineAt(sp, a0 + P.square).s;
+        if ([...(sp.e.tunnels ?? []), ...(sp.e.bridges ?? [])].some(([a, b]) => Math.max(s0, s1) > a - 70 && Math.min(s0, s1) < b + 70)) {
+          why('q:deck');
+          continue;
+        }
+        const depth = sp.half + P.square * 0.82 + 6;
+        const r0 = spineAt(sp, a0);
+        const r1 = spineAt(sp, a0 + P.square);
+        const corner = (r: typeof r0, off: number): [number, number] => [r.x - r.tz * side * off, r.z + r.tx * side * off];
+        const pts = [corner(r0, depth), corner(r1, depth), corner(r0, depth * 0.5), corner(r1, depth * 0.5)];
+        const [cx, cz] = [(pts[0]![0] + pts[1]![0] + r0.x + r1.x) / 4, (pts[0]![1] + pts[1]![1] + r0.z + r1.z) / 4];
+        const hs = [...pts, [cx, cz] as [number, number]].map(([x, z]) => o.terrain.heightAt(x, z));
+        // Ulice wokół rynku: środki odcinków nie przy autostradzie i nie w wodzie.
+        const mids: [number, number][] = [
+          corner(r0, depth * 0.5),
+          corner(r1, depth * 0.5),
+          [(pts[0]![0] + pts[1]![0]) / 2, (pts[0]![1] + pts[1]![1]) / 2],
+        ];
+        if (mids.some(([x, z]) => index.nearest(x, z, HW + HIGHWAY_CLEARANCE, isHighway) || o.terrain.heightAt(x, z) < WATER_LEVEL + 1)) {
+          why('q:mid');
+          continue;
+        }
+        if (pts.slice(0, 2).some(([x, z]) => Number.isNaN(freeY(x, z)))) {
+          why('q:corner');
+          continue;
+        }
+        if (Math.max(...hs) - Math.min(...hs) > 9 || Math.min(...hs) < WATER_LEVEL + 1.5) {
+          why('q:relief');
+          continue;
+        }
+        // Na kwartale rynku i tuż przy nim nie ma innej drogi sieci.
+        if (index.nearest(cx, cz, P.square * 0.75 + 10, (e) => e !== sp.e)) {
+          why('q:road');
+          continue;
+        }
+        sq = { spine: si, side, a0, depth };
       }
     }
-    const reachPlaza = Math.max(g.block * g.aspect * 1.6, o.plaza.radius + 80);
-    const cand = verts
-      .map((v, i) => ({ v, i, d: dist(v.x, v.z, o.x, o.z) }))
-      .filter(({ v, d }) => !v.host && !v.plaza && d < reachPlaza && d > o.plaza!.radius + 25)
-      .sort((p, q) => p.d - q.d || p.i - q.i);
-    const COS_GAP = 0.85;
-    let spoke = 0;
-    for (const { v, i, d } of cand) {
-      const dx = (v.x - o.x) / d;
-      const dz = (v.z - o.z) / d;
-      if (dirs.some(([ax, az]) => ax * dx + az * dz > COS_GAP)) continue;
-      // Bez przecinania dróg sieci (poza samym placem) i bez jazdy wzdłuż nich.
-      const sx = o.x + dx * (o.plaza.radius + 6);
-      const sz = o.z + dz * (o.plaza.radius + 6);
-      if (index.crossings(sx, sz, v.x, v.z).length > 0) continue;
-      // Wylot nie może przeciąć ulicy siatki poza węzłem (nie byłoby tam skrzyżowania).
-      if (segs.some((sg) => sg.a !== i && sg.b !== i && segmentsCross(sx, sz, v.x, v.z, verts[sg.a]!, verts[sg.b]!))) continue;
-      const mx = (sx + v.x) / 2;
-      const mz = (sz + v.z) / 2;
-      if (index.nearest(mx, mz, Math.max(PARALLEL, HW + 10), (e) => e.kind !== 'local')) continue;
-      dirs.push([dx, dz]);
-      segs.push({ a: ip, b: i, dir: 2, line: spoke++, order: 0 });
+    if (sq) {
+      const pick = toUnitFloat(hashN(o.seed, 92));
+      market = pick < 0.4 ? 'park' : pick < 0.7 ? 'monument' : 'hall';
     }
   }
+  if (!sq && o.roundabout) market = 'roundabout';
 
-  // 2c. Zszywanie z drogami sieci: ulica dochodzi do drogi pod rozsądnym kątem,
+  // 3. Linie ulic wzdłuż kręgosłupów: po obu stronach każdej drogi.
+  interface Line {
+    sp: Spine;
+    si: number;
+    side: number;
+    roots: { d: number; x: number; z: number; s: number; nx: number; nz: number; tx: number; tz: number }[];
+    cols: number[][];
+    alive: boolean[];
+    /** Odsunięcie kolejnych pokoleń od osi drogi (m). */
+    offs: number[];
+    /** Indeks pierwszej ulicy rynku na tej linii albo −1. */
+    sqI: number;
+    /** Wygięcie linii: dalsze pokolenia przesuwają się wzdłuż drogi o bend·off²/R (dzielnice nie są szachownicą). */
+    bend: number;
+  }
+  const lines: Line[] = [];
+  spines.forEach((sp, si) => {
+    // Ulice odchodzą po obu stronach drogi w tych samych miejscach
+    // (krzyżówki zamiast przesuniętych skrzyżowań T).
+    const ds: number[] = [];
+    const stepAt = (d: number) => (P.along + (P.alongOuter - P.along) * Math.min(1, d / R)) * (0.9 + 0.2 * toUnitFloat(hashN(o.seed, si, Math.round(d), 6)));
+    let d = sp.d0 + toUnitFloat(hashN(o.seed, si, 5)) * 16;
+    const here = sq && sq.spine === si ? sq : null;
+    while (d <= sp.d1) {
+      if (here && d > here.a0 - P.along * 0.6) {
+        ds.push(here.a0, here.a0 + P.square);
+        d = here.a0 + P.square + stepAt(here.a0 + P.square);
+        break;
+      }
+      ds.push(d);
+      d += stepAt(d);
+    }
+    if (here && !ds.includes(here.a0)) ds.push(here.a0, here.a0 + P.square);
+    while (d <= sp.d1) {
+      ds.push(d);
+      d += stepAt(d);
+    }
+    for (const side of [1, -1]) {
+      const roots = ds.map((dd) => {
+        const p = spineAt(sp, dd);
+        // Prawa normalna kierunku od węzła to (−tz, tx).
+        return { d: dd, x: p.x, z: p.z, s: p.s, nx: -p.tz * side, nz: p.tx * side, tx: p.tx, tz: p.tz };
+      });
+      // Pokolenia: pierwsze tuż za pierzeją drogi, kolejne coraz rzadziej (głębsze kwartały).
+      const offs = [0];
+      const first = sq && sq.spine === si && sq.side === side ? sq.depth : sp.half + P.depth;
+      offs.push(first);
+      while (offs[offs.length - 1]! < R * 1.4) {
+        const last = offs[offs.length - 1]!;
+        offs.push(last + P.depth + (P.depthOuter - P.depth) * Math.min(1, last / R));
+      }
+      const sqI = here && here.side === side ? ds.indexOf(here.a0) : -1;
+      const bend = (toUnitFloat(hashN(o.seed, si, side, 11)) * 2 - 1) * P.bend;
+      lines.push({ sp, si, side, roots, cols: roots.map(() => []), alive: roots.map(() => true), offs, sqI, bend });
+    }
+  });
+  // Linia z rynkiem rośnie pierwsza (inne ulice dostosowują się do niej).
+  lines.sort((p, q) => (q.sqI >= 0 ? 1 : 0) - (p.sqI >= 0 ? 1 : 0));
+  /** Wspólny węzeł na drodze dla ulic po obu jej stronach. */
+  const rootVerts = new Map<string, number>();
+  const maxGen = Math.max(0, ...lines.map((l) => l.offs.length - 1));
+  for (let g = 1; g <= maxGen; g++) {
+    for (const L of lines) {
+      if (g >= L.offs.length) continue;
+      const tag = `${L.si}:${L.side}`;
+      L.roots.forEach((r, i) => {
+        if (!L.alive[i]) return;
+        const isSquare = L.sqI >= 0 && (i === L.sqI || i === L.sqI + 1) && g === 1;
+        // Pierwsze pokolenie stoi prostopadle do drogi (wloty pod dobrym kątem), dalsze
+        // wyginają się wzdłuż niej i lekko rozjeżdżają: kwartały są nieregularne.
+        const off = L.offs[g]!;
+        const jitter = g > 1 ? (toUnitFloat(hashN(o.seed, L.si, L.side, i, g, 12)) - 0.5) * 0.18 * P.along : 0;
+        const shift = isSquare || g === 1 ? 0 : (L.bend * off * off) / R + jitter;
+        const x = r.x + r.nx * off + r.tx * shift;
+        const z = r.z + r.nz * off + r.tz * shift;
+        // Dalej od centrum część ulic prostopadłych się kończy (ślepe uliczki, pola).
+        if (!isSquare && g > 1 && toUnitFloat(hashN(o.seed, L.si, L.side, i, g, 7)) >= density(x, z)) {
+          L.alive[i] = false;
+          return;
+        }
+        let prev = g === 1 ? -1 : L.cols[i]![g - 1]!;
+        if (g === 1) {
+          const key = `${L.si}:${i}`;
+          prev = rootVerts.get(key) ?? addOnRoad(L.sp.e, r.s);
+          rootVerts.set(key, prev);
+        }
+        const v = addFree(x, z);
+        if (v < 0 || !link(prev, v, `b:${tag}:${i}`, g)) {
+          L.alive[i] = false;
+          return;
+        }
+        L.cols[i]![g] = v;
+      });
+      // Ulice poprzeczne łączą węzły tego pokolenia (w centrum wszystkie, dalej coraz mniej).
+      for (let i = 0; i + 1 < L.roots.length; i++) {
+        const a = L.cols[i]![g];
+        const b = L.cols[i + 1]![g];
+        if (a === undefined || b === undefined || a < 0 || b < 0) continue;
+        const isSquare = L.sqI === i && g === 1;
+        const A = verts[a]!;
+        const B = verts[b]!;
+        if (!isSquare && toUnitFloat(hashN(o.seed, L.si, L.side, i, g, 8)) >= density((A.x + B.x) / 2, (A.z + B.z) / 2)) continue;
+        link(a, b, `c:${tag}:${g}`, i);
+      }
+    }
+  }
+  // Wierzchołki rynku (przed porządkowaniem wlotów, które może je przesunąć).
+  let squareIdx: number[] | null = null;
+  if (sq) {
+    const L = lines.find((l) => l.sqI >= 0)!;
+    const g0 = L.cols[L.sqI]![1];
+    const g1 = L.cols[L.sqI + 1]![1];
+    if (g0 !== undefined && g1 !== undefined && g0 >= 0 && g1 >= 0) squareIdx = [g0, g1];
+  }
+
+  // 4. Zszywanie z drogami sieci: ulica dochodzi do drogi pod rozsądnym kątem,
   // nie tuż przy placu skrzyżowania, a wloty na jedną drogę są od siebie
   // oddalone; dwa wloty z przeciwnych stron tuż obok siebie łączymy w jedno
   // skrzyżowanie (zamiast „kalafiora” kilku skrzyżowań w jednym miejscu).
   stitchHosts(verts, segs);
 
-  // 3. Tylko to, co łączy się z siecią dróg.
+  // 5. Tylko to, co łączy się z siecią dróg.
   const adj = verts.map(() => [] as number[]);
   segs.forEach((s, i) => {
     adj[s.a]!.push(i);
@@ -456,12 +637,12 @@ export function planStreets(o: StreetPlanOptions): StreetPlan {
     o.stats['s:roots'] = verts.filter((v, i) => (v.host || v.plaza) && adj[i]!.length > 0).length;
   }
 
-  // 3b. Wysokości węzłów: nachylenie między sąsiednimi węzłami nie większe niż
+  // 5b. Wysokości węzłów: nachylenie między sąsiednimi węzłami nie większe niż
   // limit ulicy (wzniesienia ścinamy, doliny nasypujemy). Węzły na drogach
   // sieci i na placu mają wysokość tamtej jezdni i się nie ruszają.
   const maxGrade = ROAD_SPECS.local.maxGrade * 0.97;
   const fixed = (v: Vertex) => !!v.host || !!v.plaza;
-  for (let iter = 0; iter < 24; iter++) {
+  for (let iter = 0; iter < 80; iter++) {
     let moved = false;
     for (const sg of kept) {
       const A = verts[sg.a]!;
@@ -484,8 +665,8 @@ export function planStreets(o: StreetPlanOptions): StreetPlan {
     if (!moved) break;
   }
 
-  // 4. Ciągi odcinków wzdłuż linii siatki → ulice.
-  kept.sort((p, q) => p.dir - q.dir || p.line - q.line || p.order - q.order);
+  // 6. Ciągi odcinków wzdłuż jednej linii → ulice.
+  kept.sort((p, q) => (p.key < q.key ? -1 : p.key > q.key ? 1 : 0) || p.order - q.order);
   const streets: RoadEdge[] = [];
   const chains: number[][] = [];
   let chain: number[] = [];
@@ -501,13 +682,12 @@ export function planStreets(o: StreetPlanOptions): StreetPlan {
     chain = [];
   };
   for (const s of kept) {
-    const keyNow = `${s.dir}:${s.line}`;
     const last = chain[chain.length - 1];
     // Ulica ciągnie się dalej, jeśli następny odcinek zaczyna się tam, gdzie
     // skończył poprzedni, i nie jest to skrzyżowanie z drogą sieci.
-    if (keyNow !== chainKey || last !== s.a || verts[s.a]!.host || verts[s.a]!.plaza) {
+    if (s.key !== chainKey || last !== s.a || verts[s.a]!.host || verts[s.a]!.plaza) {
       flush();
-      chainKey = keyNow;
+      chainKey = s.key;
       chain = [s.a];
     }
     chain.push(s.b);
@@ -526,35 +706,77 @@ export function planStreets(o: StreetPlanOptions): StreetPlan {
     if (b && b !== st && !st.capB) st.capB = { edge: b, half: ROAD_SPECS.local.halfWidth };
   });
 
-  // 5. Rynek: kwartał najbliżej centrum ze wszystkimi czterema ulicami.
+  // 7. Rynek: kwartał między drogą, dwiema ulicami poprzecznymi i ulicą z tyłu,
+  // pomniejszony o jezdnie i chodniki. Bez którejś z tych ulic rynku nie ma.
   let square: [number, number][] | null = null;
-  if (o.tier !== 'village') {
-    const has = new Set(kept.map((s) => `${Math.min(s.a, s.b)}-${Math.max(s.a, s.b)}`));
-    const edge = (a: number, b: number) => has.has(`${Math.min(a, b)}-${Math.max(a, b)}`);
-    let bestD = R * 0.4;
-    for (let k = 0; k + 1 < us.length; k++) {
-      for (let l = 0; l + 1 < vs.length; l++) {
-        const c = [at[k * vs.length + l]!, at[(k + 1) * vs.length + l]!, at[(k + 1) * vs.length + l + 1]!, at[k * vs.length + l + 1]!];
-        if (c.some((i) => i < 0 || verts[i]!.host)) continue;
-        if (!edge(c[0]!, c[1]!) || !edge(c[1]!, c[2]!) || !edge(c[2]!, c[3]!) || !edge(c[3]!, c[0]!)) continue;
-        // Rynek tylko na płaskim kwartale.
-        const ys = c.map((i) => verts[i]!.y);
-        if (Math.max(...ys) - Math.min(...ys) > 5) continue;
-        let cx = 0;
-        let cz = 0;
-        for (const i of c) {
-          cx += verts[i]!.x / 4;
-          cz += verts[i]!.z / 4;
-        }
-        const d = dist(cx, cz, o.x, o.z);
-        if (d < bestD) {
-          bestD = d;
-          square = c.map((i) => [verts[i]!.x, verts[i]!.z] as [number, number]);
-        }
+  let mx = o.x;
+  let mz = o.z;
+  if (sq && squareIdx) {
+    const [g0, g1] = squareIdx as [number, number];
+    const has = (a: number, b: number) => kept.some((s) => (s.a === a && s.b === b) || (s.a === b && s.b === a));
+    const rootOf = (g: number) => kept.find((s) => (s.b === g && verts[s.a]!.host) || (s.a === g && verts[s.b]!.host));
+    const ra = rootOf(g0);
+    const rb = rootOf(g1);
+    if (!has(g0, g1)) why('q:nocross');
+    if (!ra) why('q:noA');
+    if (!rb) why('q:noB');
+    if (has(g0, g1) && ra && rb) {
+      const R0 = verts[ra.a === g0 ? ra.b : ra.a]!;
+      const R1 = verts[rb.a === g1 ? rb.b : rb.a]!;
+      const G0 = verts[g0]!;
+      const G1 = verts[g1]!;
+      const ux = R1.x - R0.x;
+      const uz = R1.z - R0.z;
+      const ul = Math.sqrt(ux * ux + uz * uz) || 1;
+      const inset = ROAD_SPECS.local.halfWidth + 2.6;
+      const roadInset = spines[sq.spine]!.half + 2.6;
+      const toward = (A: Vertex, B: Vertex, d: number): [number, number] => {
+        const dx = B.x - A.x;
+        const dz = B.z - A.z;
+        const l = Math.sqrt(dx * dx + dz * dz) || 1;
+        return [A.x + (dx / l) * d, A.z + (dz / l) * d];
+      };
+      const along = (p: [number, number], sgn: number): [number, number] => [p[0] + (ux / ul) * inset * sgn, p[1] + (uz / ul) * inset * sgn];
+      square = [along(toward(R0, G0, roadInset), 1), along(toward(R1, G1, roadInset), -1), along(toward(G1, R1, inset), -1), along(toward(G0, R0, inset), 1)];
+      mx = (square[0]![0] + square[1]![0] + square[2]![0] + square[3]![0]) / 4;
+      mz = (square[0]![1] + square[1]![1] + square[2]![1] + square[3]![1]) / 4;
+    }
+  }
+  if (sq && !square) why(squareIdx ? 'q:lost' : 'q:nogen');
+  if (!square) market = o.roundabout ? 'roundabout' : 'none';
+
+  // 8. Parki osiedlowe: niektóre pełne kwartały (otoczone czterema ulicami) w pierścieniu
+  // między śródmieściem a obrzeżami zostają zielenią z alejkami i drzewami.
+  const parks: [number, number][][] = [];
+  const has = (a: number | undefined, b: number | undefined) =>
+    a !== undefined && b !== undefined && a >= 0 && b >= 0 && kept.some((sg) => (sg.a === a && sg.b === b) || (sg.a === b && sg.b === a));
+  const inset = ROAD_SPECS.local.halfWidth + 2.6;
+  for (const L of lines) {
+    for (let g = 1; g + 1 < L.offs.length && parks.length < P.parks; g++) {
+      for (let i = 0; i + 1 < L.roots.length && parks.length < P.parks; i++) {
+        if (L.sqI === i && g === 1) continue;
+        const q = [L.cols[i]![g], L.cols[i + 1]![g], L.cols[i + 1]![g + 1], L.cols[i]![g + 1]];
+        if (!has(q[0], q[1]) || !has(q[1], q[2]) || !has(q[2], q[3]) || !has(q[3], q[0])) continue;
+        const vs = q.map((k) => verts[k!]!);
+        const cx = vs.reduce((a, v) => a + v.x / 4, 0);
+        const cz = vs.reduce((a, v) => a + v.z / 4, 0);
+        const dm = dist(cx, cz, mx, mz) / R;
+        if (dm < 0.15 || dm > 0.75) continue;
+        if (toUnitFloat(hashN(o.seed, L.si, L.side, i, g, 13)) >= P.parkChance) continue;
+        // Narożniki przesunięte do środka kwartału o jezdnię i chodnik.
+        const quad = vs.map((v) => {
+          const dx = cx - v.x;
+          const dz = cz - v.z;
+          const l = Math.sqrt(dx * dx + dz * dz) || 1;
+          return [v.x + (dx / l) * inset * 1.42, v.z + (dz / l) * inset * 1.42] as [number, number];
+        });
+        const hs = quad.map(([x, z]) => o.terrain.heightAt(x, z));
+        if (Math.max(...hs) - Math.min(...hs) > 7 || Math.min(...hs) < WATER_LEVEL + 1.5) continue;
+        parks.push(quad);
       }
     }
   }
-  return { streets, square };
+  return { streets, square, parks, market: { kind: market, x: mx, z: mz } };
 }
 
 /** Najmniejszy kąt wlotu ulicy na drogę sieci: sinus (ok. 40°). */
@@ -625,7 +847,7 @@ function stitchHosts(verts: Vertex[], segs: Segment[]): void {
       const sin = Math.abs((dx * tz - dz * tx) / len);
       const nearPlaza = (V.host.trimA > 0 && V.hs < V.host.trimA + PLAZA_KEEP_OUT) || (V.host.trimB < V.host.length && V.hs > V.host.trimB - PLAZA_KEEP_OUT);
       // Ani przy tunelu (wlot byłby w górze nad drogą).
-      const nearTunnel = (V.host.tunnels ?? []).some(([a, b]) => V.hs! > a - 60 && V.hs! < b + 60);
+      const nearTunnel = [...(V.host.tunnels ?? []), ...(V.host.bridges ?? [])].some(([a, b]) => V.hs! > a - 60 && V.hs! < b + 60);
       if (sin < MIN_ENTRY_SIN || nearPlaza || nearTunnel) {
         removed.add(sg);
         continue;

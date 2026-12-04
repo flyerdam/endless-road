@@ -40,6 +40,11 @@ export class MapView {
       },
       { passive: false },
     );
+    // Dotyk: stuknięcie w pełną mapę zmienia przybliżenie po kolei.
+    this.canvas.addEventListener('pointerup', (e) => {
+      if (this.mode !== 'full' || e.pointerType === 'mouse') return;
+      this.zoom = (this.zoom + 1) % FULL_ZOOM.length;
+    });
     window.addEventListener('resize', () => this.layout());
   }
 
@@ -64,8 +69,10 @@ export class MapView {
 
   private layout() {
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = this.mode === 'full' ? window.innerWidth : Math.min(MINI_SIZE, window.innerWidth - 32);
-    const h = this.mode === 'full' ? window.innerHeight : w;
+    // Rozmiar z CSS (na telefonie mała mapa jest mniejsza), zapas na ukrytą mapę.
+    const box = this.canvas.getBoundingClientRect();
+    const w = box.width > 0 ? box.width : this.mode === 'full' ? window.innerWidth : Math.min(MINI_SIZE, window.innerWidth - 32);
+    const h = box.height > 0 ? box.height : this.mode === 'full' ? window.innerHeight : w;
     this.canvas.width = Math.round(w * this.dpr);
     this.canvas.height = Math.round(h * this.dpr);
   }
@@ -113,12 +120,16 @@ export class MapView {
     ctx.strokeStyle = '#a3a5a8';
     ctx.lineWidth = 1;
     for (const st of near.flatMap((x) => x.streets)) {
+      // Drogi gruntowe przerywaną brązową linią.
+      ctx.strokeStyle = st.surface === 'dirt' ? '#a07a4e' : '#a3a5a8';
+      ctx.setLineDash(st.surface === 'dirt' ? [3, 3] : []);
       ctx.beginPath();
       ctx.moveTo(toX(st.xs[0]!), toY(st.zs[0]!));
       for (let k = 6; k < st.count; k += 6) ctx.lineTo(toX(st.xs[k]!), toY(st.zs[k]!));
       ctx.lineTo(toX(st.xs[st.count - 1]!), toY(st.zs[st.count - 1]!));
       ctx.stroke();
     }
+    ctx.setLineDash([]);
     ctx.textAlign = 'center';
     for (const st of near) {
       const x = toX(st.x);
@@ -126,6 +137,15 @@ export class MapView {
       if (st.kind === 'factory') {
         ctx.fillStyle = '#6d5a8a';
         ctx.fillRect(x - 3, y - 3, 6, 6);
+      } else if (st.kind === 'cabin' || st.kind === 'lodge' || st.kind === 'cottages') {
+        // Miejsca do odkrycia: domek (trójkąt) w kolorze lasu albo jeziora.
+        ctx.fillStyle = st.kind === 'cottages' ? '#3f7fa8' : '#4f6a3a';
+        ctx.beginPath();
+        ctx.moveTo(x, y - 4);
+        ctx.lineTo(x + 4, y + 3);
+        ctx.lineTo(x - 4, y + 3);
+        ctx.closePath();
+        ctx.fill();
       } else if (st.kind === 'village') {
         ctx.fillStyle = 'rgba(204, 140, 110, 0.3)';
         ctx.beginPath();

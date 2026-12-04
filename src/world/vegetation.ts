@@ -54,7 +54,8 @@ export function chunkTrees(world: World, cx: number, cz: number): Tree[] {
       for (const s of settlements) {
         const dx = x - s.x;
         const dz = z - s.z;
-        if (dx * dx + dz * dz < s.radius * s.radius) p = Math.min(p, s.kind === 'factory' ? 0 : 0.08);
+        // Zakład i polana leśniczówki są wykarczowane.
+        if (dx * dx + dz * dz < s.radius * s.radius) p = Math.min(p, s.kind === 'factory' || s.kind === 'lodge' || s.kind === 'cabin' || s.kind === 'cottages' ? 0 : 0.08);
       }
       if (roll >= p) continue;
       const hit = world.roadAt(x, z);

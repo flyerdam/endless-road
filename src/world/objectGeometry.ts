@@ -1,7 +1,7 @@
 import { emitBuilding, emitLamp, settlementLamps } from './buildings';
 import { CHUNK_SIZE, REGION_SIZE } from './constants';
 import { emitJunctionFurniture, junctionShape } from './junctionGeometry';
-import { emitBusStops, emitSquare } from './streetFurniture';
+import { emitBusStops, emitMonument, emitSquare, emitYard, FENCE_HEIGHT, yardFence } from './streetFurniture';
 import { MeshBuilder, type MeshData } from './meshBuilder';
 import { chunkTrees, emitTree } from './vegetation';
 import type { World } from './world';
@@ -37,6 +37,20 @@ export function buildObjectGeometry(world: World, cx: number, cz: number, lod: n
       footprints.push(b.x - x0, b.z - z0, b.ux, b.uz, b.vx, b.vz, b.w, b.d, b.base, b.floor + b.walls + b.roof);
     }
     emitSquare(mb, world, s, x0, z0, CHUNK_SIZE, lod);
+    if (s.yard) {
+      emitYard(mb, world, s.yard, x0, z0, CHUNK_SIZE, lod);
+      // Ogrodzenie zatrzymuje pojazd (wjazd tylko przez bramę): cienkie prostokąty wzdłuż odcinków.
+      if (s.yard.x >= x0 && s.yard.x < x1 && s.yard.z >= z0 && s.yard.z < z1) {
+        for (const [ax, az, bx, bz] of yardFence(s.yard)) {
+          const len = Math.sqrt((bx - ax) * (bx - ax) + (bz - az) * (bz - az)) || 1;
+          const fx = (bx - ax) / len;
+          const fz = (bz - az) / len;
+          const lo = Math.min(world.heightAt(ax, az), world.heightAt(bx, bz), world.heightAt((ax + bx) / 2, (az + bz) / 2));
+          const hi = Math.max(world.heightAt(ax, az), world.heightAt(bx, bz), world.heightAt((ax + bx) / 2, (az + bz) / 2));
+          footprints.push((ax + bx) / 2 - x0, (az + bz) / 2 - z0, fx, fz, -fz, fx, len, 0.4, lo - 2, hi + FENCE_HEIGHT);
+        }
+      }
+    }
     if (lod < 2) {
       emitBusStops(mb, world, s, x0, z0, CHUNK_SIZE);
       for (const l of settlementLamps(world, s)) {
@@ -57,14 +71,13 @@ export function buildObjectGeometry(world: World, cx: number, cz: number, lod: n
         seen.add(key);
         const shape = junctionShape(world.roads, n.i, n.j);
         if (shape) emitJunctionFurniture(mb, shape, x0, z0);
-        // Wyspa ronda: dwa kwadraty (osiowy i obrócony o 45°) przybliżają koło do kolizji.
-        // Wysokość krawężnika ogranicza kolizję do poziomu ronda (wiadukt nad nim jej nie czuje).
+        // Wyspa ronda: okrągła przeszkoda. Wysokość krawężnika ogranicza kolizję do poziomu
+        // ronda (wiadukt nad nim jej nie czuje).
         const rb = shape?.roundabout;
-        if (rb) {
-          const side = rb.island * 1.7;
-          footprints.push(n.x - x0, n.z - z0, 1, 0, 0, 1, side, side, shape.y - 1, shape.y + 0.4);
-          footprints.push(n.x - x0, n.z - z0, Math.SQRT1_2, Math.SQRT1_2, -Math.SQRT1_2, Math.SQRT1_2, side, side, shape.y - 1, shape.y + 0.4);
-        }
+        // Rondo jako centrum miasta: pomnik na wyspie.
+        if (rb && world.settlements.town(n.i, n.j).market?.kind === 'roundabout') emitMonument(mb, n.x, shape.y + 0.2, n.z, x0, z0, rb.island > 10 ? 1.2 : 0.9);
+        // Wyspa jest okręgiem (osie zerowe: patrz Footprint), krawężnik o promieniu island + 0,4.
+        if (rb) footprints.push(n.x - x0, n.z - z0, 0, 0, 0, 0, 2 * (rb.island + 0.4), 2 * (rb.island + 0.4), shape.y - 1, shape.y + 0.4);
       }
     }
   }

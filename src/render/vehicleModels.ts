@@ -158,6 +158,20 @@ export class TruckModel implements VehicleModel {
     add(this.tractor, box(0.4, 0.18, 0.05, 0.9, 1.0, -3.33), head);
     add(this.tractor, box(0.3, 0.12, 0.05, -1.0, 0.8, 3.32), this.tail);
     add(this.tractor, box(0.3, 0.12, 0.05, 1.0, 0.8, 3.32), this.tail);
+    // Detale ciągnika: grill, osłona przeciwsłoneczna, lusterka, kominy wydechowe, zbiorniki paliwa, stopnie.
+    const chrome = lambert('#b9bec2');
+    add(this.tractor, box(1.3, 0.7, 0.04, 0, 1.55, -3.31), dark);
+    for (const y of [1.3, 1.45, 1.6, 1.75]) add(this.tractor, box(1.24, 0.04, 0.03, 0, y, -3.34), chrome);
+    add(this.tractor, box(2.4, 0.12, 0.35, 0, 3.12, -3.2), cabPaint);
+    add(this.tractor, box(2.5, 0.5, 0.05, 0, 3.0, -1.0), stripe);
+    for (const x of [-1, 1]) {
+      add(this.tractor, box(0.3, 0.05, 0.05, x * 1.38, 2.3, -3.0), dark);
+      add(this.tractor, box(0.08, 0.5, 0.2, x * 1.55, 2.3, -3.0), dark);
+      add(this.tractor, new THREE.CylinderGeometry(0.08, 0.08, 1.6, 8).translate(x * 1.1, 3.1, -0.95), chrome);
+      add(this.tractor, new THREE.CylinderGeometry(0.28, 0.28, 1.0, 10).rotateX(Math.PI / 2).translate(x * 1.1, 0.75, -0.3), chrome);
+      add(this.tractor, box(0.3, 0.06, 0.4, x * 1.2, 0.5, -2.95), dark);
+      add(this.tractor, box(0.3, 0.06, 0.4, x * 1.2, 0.85, -2.95), dark);
+    }
     for (const [z, front] of [
       [-1.9, true],
       [1.9, false],
@@ -181,6 +195,14 @@ export class TruckModel implements VehicleModel {
     add(this.trailer, box(2.3, 0.3, 13.0, 0, 1.1, -4.6), dark);
     add(this.trailer, box(0.4, 0.12, 0.05, -0.95, 1.05, 2.03), this.tail);
     add(this.trailer, box(0.4, 0.12, 0.05, 0.95, 1.05, 2.03), this.tail);
+    // Naczepa: osłony boczne, belki ramy na burcie, drzwi z zamkami na tyle, podpory.
+    for (const x of [-1, 1]) {
+      add(this.trailer, box(0.05, 0.25, 6.5, x * 1.15, 0.85, -6.0), stripe);
+      for (const z of [-10.5, -7.5, -4.5, -1.5]) add(this.trailer, box(0.03, 2.6, 0.08, x * 1.265, 2.65, z), lambert('#b8b2a4'));
+      add(this.trailer, box(0.12, 0.9, 0.12, x * 0.9, 0.55, -7.6), dark);
+    }
+    add(this.trailer, box(0.03, 2.6, 0.03, 0, 2.65, 2.01), dark);
+    for (const x of [-0.6, -0.3, 0.3, 0.6]) add(this.trailer, box(0.04, 2.4, 0.04, x, 2.65, 2.02), lambert('#9aa0a4'));
     for (const z of [-1.3, 0, 1.3]) {
       for (const x of [-1.0, 1.0]) {
         const w = wheel(0.5, 0.4, tyre, hub);

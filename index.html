@@ -2,7 +2,10 @@
 <html lang="pl">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="description" content="Relaksująca, niekończąca się jazda po świecie generowanym z seeda." />
     <meta name="theme-color" content="#14202a" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
@@ -32,15 +35,14 @@
       <div class="card">
         <h1>Endless Road</h1>
         <p class="tagline">Spokojna, niekończąca się jazda przez świat wygenerowany z seeda.</p>
-        <button type="button" id="menu-continue" class="primary" disabled>Wczytywanie świata…</button>
-
-        <form id="seed-form" class="section">
-          <label for="seed-input">Nowa podróż: seed świata</label>
+        <form id="seed-form" class="world">
+          <label for="seed-input">Seed świata <span class="hint">· ten sam seed to zawsze ten sam świat</span></label>
           <div class="row">
-            <input id="seed-input" autocomplete="off" spellcheck="false" />
-            <button type="button" id="seed-random">Losuj</button>
-            <button type="submit">Jedź</button>
+            <input id="seed-input" autocomplete="off" spellcheck="false" placeholder="wpisz dowolne słowo" />
+            <button type="button" id="seed-random" title="Wylosuj nowy seed">🎲 Losuj</button>
           </div>
+          <p class="world-info" id="menu-world-info"></p>
+          <button type="submit" id="menu-continue" class="primary" disabled>Wczytywanie świata…</button>
         </form>
 
         <div class="section">
@@ -49,6 +51,7 @@
             <button type="button" data-value="0">Auto</button>
             <button type="button" data-value="1">Motocykl</button>
             <button type="button" data-value="2">Tir</button>
+            <button type="button" data-value="3">Terenówka</button>
           </div>
         </div>
 
@@ -67,15 +70,26 @@
           <label class="check"><input type="checkbox" id="menu-sound" /> Dźwięk</label>
         </div>
 
+        <div class="section row">
+          <button type="button" id="menu-reset" class="danger">Zacznij ten świat od nowa</button>
+          <span class="hint">wraca na start i czyści dziennik oraz kilometry tego seeda</span>
+        </div>
+
         <details class="section">
           <summary>Sterowanie</summary>
-          <ul class="keys">
+          <ul class="keys touch-only">
+            <li><b>◀ ▶</b> skręt · <b>Gaz</b> i <b>Hamulec</b> (po zatrzymaniu cofa) · <b>P</b> ręczny</li>
+            <li><b>Cruise</b>: auto jedzie samo; <b>◀ ▶</b> wybór kierunku na skrzyżowaniu, <b>Gaz/Hamulec</b> ±10 km/h</li>
+            <li><b>🎥</b> kamera · <b>🗺</b> mapa (mała, pełna; stuknij pełną, by przybliżyć) · <b>💡</b> światła · <b>↺</b> powrót na drogę</li>
+            <li>przeciągnij palcem po obrazie, by rozejrzeć się wokół auta · <b>☰</b> menu</li>
+          </ul>
+          <ul class="keys desk-only">
             <li><b>W/S, ↑/↓</b> gaz i hamulec (po zatrzymaniu S cofa) · <b>A/D, ←/→</b> skręt · <b>spacja</b> ręczny</li>
             <li><b>C</b> cruise: auto jedzie samo; <b>←/→</b> wybór kierunku na skrzyżowaniu, <b>↑/↓</b> prędkość</li>
-            <li><b>1/2/3</b> auto, motocykl, tir · <b>V</b> kamera · <b>K</b> asystent pasa · <b>R</b> powrót na drogę</li>
+            <li><b>1/2/3/4</b> auto, motocykl, tir, terenówka · <b>V</b> kamera · <b>K</b> asystent pasa · <b>R</b> powrót na drogę</li>
             <li><b>M</b> mapa (mała, pełna) · <b>J</b> dziennik · <b>N</b> skok na skrzyżowanie</li>
             <li><b>L</b> światła · <b>T</b> zatrzymanie pory dnia · <b>H</b> +1 godzina · <b>U</b> dźwięk</li>
-            <li><b>Esc</b> menu · <b>F3</b> statystyki · <b>G</b> lot swobodny · <b>4</b> super auto 500 km/h (debug)</li>
+            <li><b>Esc</b> menu · <b>F3</b> statystyki · <b>G</b> lot swobodny · <b>5</b> super auto 500 km/h (debug)</li>
           </ul>
         </details>
         <p class="status" id="menu-status"></p>

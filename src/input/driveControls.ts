@@ -8,7 +8,8 @@ const HANDBRAKE = ['Space'];
 const DEAD_ZONE = 0.12;
 
 /**
- * Sterowanie jazdą: klawiatura (WASD / strzałki, spacja) i podstawowy
+ * Sterowanie jazdą: klawiatura (WASD / strzałki, spacja), przyciski dotykowe
+ * (jako wirtualne klawisze) i podstawowy
  * gamepad (lewa gałka: skręt, prawy spust: gaz, lewy spust: hamulec, A: ręczny).
  * Gamepad wygrywa, gdy jest w użyciu.
  */
@@ -25,6 +26,12 @@ export class DriveControls {
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
     window.addEventListener('blur', () => this.keys.clear());
+  }
+
+  /** Wirtualny klawisz (przyciski dotykowe): przytrzymany albo puszczony. */
+  hold(code: string, down: boolean): void {
+    if (down && this.enabled) this.keys.add(code);
+    else this.keys.delete(code);
   }
 
   private any(codes: string[]): boolean {

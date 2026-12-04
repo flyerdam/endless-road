@@ -44,7 +44,7 @@ function roadsIn(w: World, I0: number, J0: number, I1: number, J1: number): Road
   return [...seen.values()];
 }
 
-for (const name of ['podlasie-8094', 'polska']) {
+for (const name of ['podlasie-8094', 'polska', 'xyz-77', 'r-55021']) {
   describe(`zszywanie dróg (${name})`, () => {
     const w = createWorld(seedFromString(name));
     const edges = roadsIn(w, 4, 5, 8, 8);

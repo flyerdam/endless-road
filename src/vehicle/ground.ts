@@ -11,7 +11,10 @@ export interface GroundSample {
   surface: SurfaceKind;
 }
 
-/** Prostokątny obrys przeszkody: środek, osie (jednostkowe), wymiary wzdłuż nich i zakres wysokości. */
+/**
+ * Obrys przeszkody: środek, osie (jednostkowe), wymiary wzdłuż nich i zakres
+ * wysokości. Zerowe osie oznaczają okrąg o średnicy w (np. wyspa ronda).
+ */
 export interface Footprint {
   x: number;
   z: number;
@@ -50,7 +53,7 @@ export function worldGround(
   return {
     sample(x, z, y) {
       const hit = world.roadAt(x, z, y);
-      if (hit && hit.inside >= 0) return { y: hit.y + ROAD_SURFACE_OFFSET, surface: 'asphalt' };
+      if (hit && hit.inside >= 0) return { y: hit.y + ROAD_SURFACE_OFFSET, surface: hit.dirt ? 'dirt' : 'asphalt' };
       // W tunelu (ściany przy krawędzi jezdni) nad głową jest góra, a nie grunt pod kołami.
       if (hit && hit.tunnel && hit.inside > -3) return { y: hit.y + ROAD_SURFACE_OFFSET, surface: 'asphalt' };
       const h = meshHeightAt(world.heightAt, x, z);

@@ -95,8 +95,16 @@ export class ChunkStreamer {
 
   /** Nowy świat: zwalnia wszystko i ignoruje spóźnione wyniki starego seeda. */
   reset(seed: number): void {
-    for (const entry of this.entries.values()) if (entry.mesh) this.disposeMesh(entry.mesh);
+    // Siatki starego świata trzeba też zdjąć ze sceny: samo dispose() zwalnia bufory GPU,
+    // ale three.js wgrałby je ponownie przy następnym renderze i stary świat nakładałby
+    // się na nowy (drogi pod terenem, „podwójne” chunki po zmianie seeda).
+    for (const entry of this.entries.values()) {
+      if (!entry.mesh) continue;
+      this.group.remove(entry.mesh);
+      this.disposeMesh(entry.mesh);
+    }
     for (const cached of this.lru.values()) this.disposeMesh(cached.mesh);
+    this.group.clear();
     this.entries.clear();
     this.lru.clear();
     this.ready = [];

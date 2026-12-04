@@ -29,9 +29,14 @@ describe('nazwy', () => {
 });
 
 describe('osady', () => {
-  it('w każdym węźle jest miejscowość, a przy drogach wsie, zakłady i gospodarstwa', () => {
+  it('w każdym węźle jest miejscowość, a przy drogach wsie, zakłady, gospodarstwa i leśniczówki', () => {
     const kinds = new Set(near.map((s) => s.kind));
-    expect([...kinds].sort()).toEqual(['factory', 'farm', 'town', 'village']);
+    for (const k of ['factory', 'farm', 'town', 'village']) expect(kinds.has(k as never), k).toBe(true);
+    // Leśna zabudowa: leśniczówka albo chatka w pobliżu, leśniczówki w szerszej okolicy.
+    expect(kinds.has('lodge') || kinds.has('cabin')).toBe(true);
+    let lodges = 0;
+    for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) lodges += world.settlements.around(i, j).filter((s) => s.kind === 'lodge').length;
+    expect(lodges).toBeGreaterThan(0);
     expect(near.filter((s) => s.tier !== null)).toHaveLength(9);
   });
 
@@ -87,8 +92,10 @@ describe('osady', () => {
       total += bs.length;
       for (const b of bs) {
         const hit = world.roadAt(b.x, b.z);
-        expect(hit === null || hit.inside < 0).toBe(true);
-        expect(world.heightAt(b.x, b.z)).toBeGreaterThan(WATER_LEVEL);
+        // Budynki zakładu stoją na jego wyrównanym placu (w polu dróg to „plac”).
+        expect(hit === null || hit.inside < 0 || (s.yard !== undefined && hit.kind === 'junction')).toBe(true);
+        // Pomost stoi nad wodą z założenia.
+        if (b.type !== 'pier') expect(world.heightAt(b.x, b.z)).toBeGreaterThan(WATER_LEVEL);
         expect(b.base).toBeLessThan(b.floor);
       }
       for (let i = 0; i < bs.length; i++) {
@@ -173,7 +180,16 @@ describe('ulice miast (generator siatki)', () => {
   it('duże miasto ma gęstą sieć ulic i rynek', () => {
     const km = metro.streets.reduce((sum, st) => sum + st.length, 0) / 1000;
     expect(km).toBeGreaterThan(15);
+    // Centrum dużego miasta to zawsze rynek (plac), nawet przy rondzie w węźle; są też parki osiedlowe.
+    expect(metro.market).not.toBeNull();
     expect(metro.square).not.toBeNull();
+    expect(metro.market!.kind).not.toBe('roundabout');
+    expect(metro.parks.length).toBeGreaterThan(0);
+    for (const q of metro.parks) {
+      const cx = q.reduce((s, p) => s + p[0], 0) / 4;
+      const cz = q.reduce((s, p) => s + p[1], 0) / 4;
+      expect(world.buildingsOf(metro).filter((b) => Math.hypot(b.x - cx, b.z - cz) < 12)).toHaveLength(0);
+    }
     const towns = [];
     for (let j = -3; j <= 3; j++) for (let i = -3; i <= 3; i++) towns.push(world.settlements.town(i, j));
     const smaller = towns.filter((t) => t.tier === 'town');
@@ -264,19 +280,71 @@ describe('ulice miast (generator siatki)', () => {
 
   it('zabudowa zależy od strefy: kamienice w centrum, domy na obrzeżach, hale w strefie przemysłowej', () => {
     const buildings = world.buildingsOf(metro);
+    // Miasto rośnie od rynku: strefy liczymy od jego środka.
+    const mx = metro.market!.x;
+    const mz = metro.market!.z;
     const share = (pred: (d: number) => boolean, type: string) => {
-      const inZone = buildings.filter((b) => pred(Math.hypot(b.x - metro.x, b.z - metro.z) / metro.radius));
+      const inZone = buildings.filter((b) => pred(Math.hypot(b.x - mx, b.z - mz) / metro.radius));
       return inZone.filter((b) => b.type === type).length / Math.max(1, inZone.length);
     };
     expect(share((d) => d < 0.25, 'tenement')).toBeGreaterThan(0.3);
     expect(share((d) => d > 0.7, 'house')).toBeGreaterThan(0.3);
     expect(share((d) => d < 0.25, 'house')).toBeLessThan(0.1);
     if (metro.industry.length) expect(buildings.some((b) => b.type === 'hall')).toBe(true);
-    // Na rynku stoi tylko ratusz.
-    const sq = metro.square!;
-    const cx = sq.reduce((s, p) => s + p[0], 0) / 4;
-    const cz = sq.reduce((s, p) => s + p[1], 0) / 4;
-    const onSquare = buildings.filter((b) => Math.hypot(b.x - cx, b.z - cz) < 20);
-    expect(onSquare.length).toBeLessThanOrEqual(1);
+  });
+
+  it('każde miasto ma centrum: rynek (park, pomnik, ratusz) albo rondo; na rynku stoi najwyżej ratusz', () => {
+    const kinds = new Set<string>();
+    for (let j = mj - 2; j <= mj + 2; j++) {
+      for (let i = mi - 2; i <= mi + 2; i++) {
+        const t = world.settlements.town(i, j);
+        if (t.tier === 'village') {
+          expect(t.market).toBeNull();
+          continue;
+        }
+        // Miejscowość bez ulic (np. drogi dochodzą do węzła estakadami nad doliną) nie ma rynku.
+        if (t.streets.length === 0) continue;
+        expect(t.market, t.id).not.toBeNull();
+        kinds.add(t.market!.kind);
+        if (t.market!.kind !== 'roundabout') expect(t.square, t.id).not.toBeNull();
+        if (!t.square) continue;
+        const cx = t.square.reduce((s, p) => s + p[0], 0) / 4;
+        const cz = t.square.reduce((s, p) => s + p[1], 0) / 4;
+        const onSquare = world.buildingsOf(t).filter((b) => Math.hypot(b.x - cx, b.z - cz) < 20);
+        expect(onSquare.length).toBeLessThanOrEqual(t.market!.kind === 'hall' ? 1 : 0);
+      }
+    }
+    expect(kinds.size).toBeGreaterThan(1);
+  });
+
+  it('miejsca do odkrywania: leśne chatki i domki nad jeziorem na końcu dróg gruntowych od dróg krajowych i wojewódzkich', () => {
+    const all = new Map<string, (typeof near)[number]>();
+    for (let J = -3; J <= 3; J++) for (let I = -3; I <= 3; I++) for (const s of world.settlements.around(I, J)) all.set(s.id, s);
+    const spots = [...all.values()].filter((s) => s.kind === 'cabin' || s.kind === 'cottages');
+    expect(spots.some((s) => s.kind === 'cabin')).toBe(true);
+    expect(spots.some((s) => s.kind === 'cottages')).toBe(true);
+    for (const s of spots) {
+      const lane = s.streets[0]!;
+      expect(lane.surface, s.id).toBe('dirt');
+      // Dojazd zaczyna się na drodze krajowej albo wojewódzkiej, nigdy na autostradzie.
+      expect(['national', 'regional']).toContain(lane.capA!.edge.kind);
+      expect(world.buildingsOf(s).length, s.id).toBeGreaterThan(0);
+      // Pojazd na dojeździe wie, że to droga gruntowa.
+      const k = Math.floor(lane.count / 2);
+      expect(world.roadAt(lane.xs[k]!, lane.zs[k]!, lane.ys[k]!)?.dirt, s.id).toBe(true);
+    }
+    // Domki nad jeziorem mają pomost nad wodą.
+    const lakes = spots.filter((s) => s.kind === 'cottages');
+    expect(lakes.some((s) => world.buildingsOf(s).some((b) => b.type === 'pier'))).toBe(true);
+  });
+
+  it('wsie: zagrody na końcach polnych dojazdów, najwyżej dwa sklepy', () => {
+    const villages = world.settlements.around(mi, mj).filter((s) => s.kind === 'village' || s.tier === 'village');
+    expect(villages.some((v) => v.homesteads.length > 0)).toBe(true);
+    for (const v of villages) {
+      const b = world.buildingsOf(v);
+      expect(b.filter((x) => x.type === 'shop').length, v.id).toBeLessThanOrEqual(2);
+      expect(b.filter((x) => x.type === 'block' || x.type === 'tenement').length, v.id).toBe(0);
+    }
   });
 });

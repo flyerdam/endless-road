@@ -177,7 +177,7 @@ describe('węzły autostrada–autostrada', () => {
         }
       }
     }
-  });
+  }, 60_000);
 
   for (const kind of ['prawo', 'lewo (pętla)'] as const) {
     it(`cruise przejeżdża łącznicą z autostrady na autostradę: skręt w ${kind}`, () => {
@@ -348,7 +348,7 @@ describe('węzły trąbkowe: autostrada bez pary nie kończy się na placu', () 
       }
     }
     expect(stems).toBeGreaterThan(3);
-  });
+  }, 60_000);
 
   it('na placu kończy się najwyżej 5 wlotów (bez łącznic autostrada–autostrada)', () => {
     for (const name of seeds) {

@@ -9,12 +9,15 @@ import { inTunnel, onDeck, ROAD_SPECS, widthFactor, type RoadEdge, type RoadKind
 const NARROW = 4.5 / 11.5;
 import type { Rgb } from './terrainColors';
 import type { World } from './world';
+import { portalOf, TUNNEL_HEIGHT } from './tunnelPortals';
+import { portalEdgeHeights } from './chunkGeometry';
 
 const ASPHALT_HIGHWAY: Rgb = [74, 77, 82];
 const ASPHALT_NATIONAL: Rgb = [88, 90, 94];
 const ASPHALT_REGIONAL: Rgb = [94, 95, 97];
 const ASPHALT_LOCAL: Rgb = [100, 100, 101];
-const ASPHALT_RAMP: Rgb = [80, 83, 88];
+/** Łącznica ma kolor jezdni autostrady: pas wyłączenia i włączenia to jedna nawierzchnia. */
+const ASPHALT_RAMP: Rgb = ASPHALT_HIGHWAY;
 const SHOULDER: Rgb = [116, 116, 111];
 const LINE: Rgb = [234, 234, 226];
 const MEDIAN: Rgb = [111, 154, 69];
@@ -24,11 +27,9 @@ const CONCRETE: Rgb = [168, 166, 160];
 const CONCRETE_DARK: Rgb = [128, 127, 124];
 
 /** Tunel: wysokość wnętrza nad jezdnią, zapas ścian poza krawędzią jezdni i portal wokół wlotu (m). */
-const TUNNEL_HEIGHT = 7;
 const TUNNEL_SIDE = 0.6;
 const PORTAL_WIDE = 5;
 const PORTAL_TOP = 5;
-const PORTAL_BELOW = 3;
 const TUNNEL_WALL: Rgb = [118, 116, 110];
 const TUNNEL_CEILING: Rgb = [70, 70, 72];
 const TUNNEL_LAMP: Rgb = [236, 214, 150];
@@ -97,14 +98,33 @@ const REGIONAL_STRIPS: Strip[] = [
 
 const LOCAL_STRIPS: Strip[] = [{ from: -3, to: 3, color: ASPHALT_LOCAL }];
 
-/** Zjazd: jeden pas z liniami krawędziowymi. */
+/**
+ * Zjazd: jeden pas. Lewa strona (od autostrady, ruch prawostronny) jest cała
+ * w kolorze jezdni: pas wyłączenia zachodzi na pobocze autostrady i nie może
+ * mieć jasnego paska. Prawa krawędź ma linię i wąskie pobocze w kolorze jezdni.
+ */
 const RAMP_STRIPS: Strip[] = [
-  { from: -4.25, to: -2.85, color: SHOULDER },
-  { from: -2.85, to: -2.7, color: LINE },
-  { from: -2.7, to: 2.7, color: ASPHALT_RAMP },
-  { from: 2.7, to: 2.85, color: LINE },
-  { from: 2.85, to: 4.25, color: SHOULDER },
+  { from: -4.25, to: 2.95, color: ASPHALT_RAMP },
+  { from: 2.95, to: 3.1, color: LINE },
+  { from: 3.1, to: 4.25, color: ASPHALT_RAMP },
 ];
+
+/** Droga gruntowa: dwie koleiny, trawa pośrodku i miękkie, trawiaste pobocza. */
+const DIRT: Rgb = [150, 124, 90];
+const DIRT_RUT: Rgb = [128, 104, 74];
+const DIRT_GRASS: Rgb = [124, 136, 80];
+const DIRT_STRIPS: Strip[] = [
+  { from: -3, to: -2.3, color: DIRT_GRASS },
+  { from: -2.3, to: -1.9, color: DIRT },
+  { from: -1.9, to: -0.9, color: DIRT_RUT },
+  { from: -0.9, to: -0.45, color: DIRT },
+  { from: -0.45, to: 0.45, color: DIRT_GRASS },
+  { from: 0.45, to: 0.9, color: DIRT },
+  { from: 0.9, to: 1.9, color: DIRT_RUT },
+  { from: 1.9, to: 2.3, color: DIRT },
+  { from: 2.3, to: 3, color: DIRT_GRASS },
+];
+const DIRT_FAR: Strip[] = [{ from: -3, to: 3, color: DIRT }];
 
 const FAR_STRIPS: Record<RoadKind, Strip[]> = {
   highway: [
@@ -169,7 +189,7 @@ export function buildRoadGeometry(world: World, cx: number, cz: number, lod: num
     const m = spec.halfWidth + 1;
     if (e.maxX + m < x0 || e.minX - m > x1 || e.maxZ + m < z0 || e.minZ - m > z1) continue;
 
-    const strips = lod === 0 ? NEAR_STRIPS[e.kind] : FAR_STRIPS[e.kind];
+    const strips = e.surface === 'dirt' ? (lod === 0 ? DIRT_STRIPS : DIRT_FAR) : lod === 0 ? NEAR_STRIPS[e.kind] : FAR_STRIPS[e.kind];
     // Jezdnię kończymy na placu skrzyżowania (lekko na niego zachodząc) albo na krawędzi drogi, z której odchodzi ulica.
     // Koniec na krawędzi innej jezdni (skrzyżowanie T) docinamy osobno dla każdego pasa przekroju.
     const cutA = e.capA ? endCuts(e, false, strips) : null;
@@ -212,8 +232,8 @@ export function buildRoadGeometry(world: World, cx: number, cz: number, lod: num
           // Portal na końcu tunelu (sąsiedni odcinek jest już na zewnątrz).
           const kp = Math.max(0, k - step);
           const kn = Math.min(e.count - 1, k2 + step);
-          if (!inTunnel(e, (e.ss[kp]! + e.ss[k]!) / 2) || k === 0) emitPortal(mb, e, k, strips, yOff, x0, z0);
-          if (!inTunnel(e, (e.ss[k2]! + e.ss[kn]!) / 2) || k2 === e.count - 1) emitPortal(mb, e, k2, strips, yOff, x0, z0);
+          if (!inTunnel(e, (e.ss[kp]! + e.ss[k]!) / 2) || k === 0) emitPortal(mb, world, e, k, true, strips, yOff, lod, x0, z0);
+          if (!inTunnel(e, (e.ss[k2]! + e.ss[kn]!) / 2) || k2 === e.count - 1) emitPortal(mb, world, e, k2, false, strips, yOff, lod, x0, z0);
         } else if (deck) emitDeck(mb, world, e, k, k2, strips, lod, yOff, x0, z0);
         // Przyczółek: ściana pod końcem płyty, od strony nasypu.
         if (deck && !tunnel) {
@@ -227,6 +247,11 @@ export function buildRoadGeometry(world: World, cx: number, cz: number, lod: num
         }
       }
       k = k2;
+    }
+    // Wlot na drogę nadrzędną: zaokrąglone narożniki i przerwana linia krawędziowa.
+    if (lod < 2) {
+      if (cutA) emitMouth(mb, e, false, cutA, strips, yOff, x0, z0, lod);
+      if (cutB) emitMouth(mb, e, true, cutB, strips, yOff, x0, z0, lod);
     }
   }
 
@@ -340,6 +365,137 @@ function endCuts(e: RoadEdge, atB: boolean, strips: Strip[]): Map<number, number
   return out;
 }
 
+/** Punkt drogi e w odległości s od początku, przesunięty o o metrów w prawo, z wysokością jezdni. */
+function offsetPoint(e: RoadEdge, s: number, o: number): [number, number, number] {
+  let k = 0;
+  while (k < e.count - 2 && e.ss[k + 1]! < s) k++;
+  const span = e.ss[k + 1]! - e.ss[k]!;
+  const f = span > 0 ? Math.max(0, Math.min(1, (s - e.ss[k]!) / span)) : 0;
+  const [n1x, n1z] = normalAt(e, k);
+  const [n2x, n2z] = normalAt(e, k + 1);
+  const nx = n1x + (n2x - n1x) * f;
+  const nz = n1z + (n2z - n1z) * f;
+  return [e.xs[k]! + (e.xs[k + 1]! - e.xs[k]!) * f + nx * o, e.ys[k]! + (e.ys[k + 1]! - e.ys[k]!) * f, e.zs[k]! + (e.zs[k + 1]! - e.zs[k]!) * f + nz * o];
+}
+
+/** Najbliższe miejsce osi drogi c: s, punkt, kierunek (jednostkowy) i wysokość. */
+function nearestOn(c: RoadEdge, x: number, z: number): { s: number; tx: number; tz: number; y: number; d: number } {
+  let best = Infinity;
+  let out = { s: 0, tx: 1, tz: 0, y: c.ys[0]!, d: Infinity };
+  for (let q = 0; q < c.count - 1; q++) {
+    const ax = c.xs[q]!;
+    const az = c.zs[q]!;
+    const dx = c.xs[q + 1]! - ax;
+    const dz = c.zs[q + 1]! - az;
+    const l2 = dx * dx + dz * dz;
+    if (l2 === 0) continue;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2));
+    const px = ax + dx * t - x;
+    const pz = az + dz * t - z;
+    const d = px * px + pz * pz;
+    if (d < best) {
+      best = d;
+      const l = Math.sqrt(l2);
+      out = { s: c.ss[q]! + (c.ss[q + 1]! - c.ss[q]!) * t, tx: dx / l, tz: dz / l, y: c.ys[q]! + (c.ys[q + 1]! - c.ys[q]!) * t, d: Math.sqrt(d) };
+    }
+  }
+  return out;
+}
+
+/** Promień zaokrąglenia narożników wlotu (m) według klasy drogi podporządkowanej. */
+const MOUTH_RADIUS: Record<RoadKind, number> = { local: 6, regional: 9, national: 10, ramp: 10, highway: 12 };
+
+/**
+ * Wlot drogi e na drogę nadrzędną (skrzyżowanie T, koniec capA/capB):
+ * narożniki zaokrąglone łukiem (asfalt między krawędziami obu jezdni a łukiem,
+ * ze ścianką w dół do terenu) oraz przerwa w linii krawędziowej i poboczu
+ * drogi nadrzędnej na szerokość wlotu. Rysowane w chunku, w którym leży środek wlotu.
+ */
+function emitMouth(mb: MeshBuilder, e: RoadEdge, atB: boolean, cuts: Map<number, number>, strips: Strip[], yOff: number, x0: number, z0: number, lod: number) {
+  const host = (atB ? e.capB : e.capA)!.edge;
+  const half = Math.max(...strips.map((st) => Math.max(Math.abs(st.from), Math.abs(st.to))));
+  const sc = cuts.get(0) ?? (atB ? e.trimB : e.trimA);
+  const [mx, , mz] = offsetPoint(e, sc, 0);
+  if (mx < x0 || mx >= x0 + CHUNK_SIZE || mz < z0 || mz >= z0 + CHUNK_SIZE) return;
+  const hit = nearestOn(host, mx, mz);
+  if (hit.d > ROAD_SPECS[host.kind].halfWidth + 3) return;
+  // Wlot na moście albo w tunelu drogi nadrzędnej nie ma narożników na gruncie.
+  if (onDeck(host, hit.s) || inTunnel(host, hit.s)) return;
+  const R = MOUTH_RADIUS[e.kind];
+  const back = atB ? -1 : 1;
+  const color = e.surface === 'dirt' ? DIRT : (FAR_STRIPS[e.kind][0] ?? strips[0]!).color;
+  const lift = yOff + (e.kind === 'ramp' ? 0.035 : 0.012);
+  const hostHalf = ROAD_SPECS[host.kind].halfWidth;
+  const extent: number[] = [];
+  for (const sg of [-1, 1]) {
+    const o = sg * half;
+    const so = cuts.get(o) ?? sc;
+    const C = offsetPoint(e, so, o);
+    const P1 = offsetPoint(e, so + back * R, o);
+    // Kierunek wzdłuż krawędzi drogi nadrzędnej, od wlotu na zewnątrz.
+    const h = nearestOn(host, C[0], C[2]);
+    const away = (C[0] - mx) * h.tx + (C[2] - mz) * h.tz >= 0 ? 1 : -1;
+    const P2: [number, number, number] = [C[0] + h.tx * away * R, h.y, C[2] + h.tz * away * R];
+    extent.push(h.s + away * R);
+    const N = lod === 0 ? 6 : 3;
+    const arc: [number, number, number][] = [];
+    for (let q = 0; q <= N; q++) {
+      const t = q / N;
+      const a = (1 - t) * (1 - t);
+      const b = 2 * t * (1 - t);
+      const c = t * t;
+      arc.push([a * P1[0] + b * C[0] + c * P2[0], a * P1[1] + b * C[1] + c * P2[1], a * P1[2] + b * C[2] + c * P2[2]]);
+    }
+    mb.color(color);
+    for (let q = 0; q < N; q++) {
+      const A = arc[q]!;
+      const B = arc[q + 1]!;
+      mb.triangleUp(C[0] - x0, C[1] + lift, C[2] - z0, A[0] - x0, A[1] + lift, A[2] - z0, B[0] - x0, B[1] + lift, B[2] - z0);
+    }
+    mb.color(EMBANKMENT);
+    for (let q = 0; q < N; q++) {
+      const A = arc[q]!;
+      const B = arc[q + 1]!;
+      wall(mb, A[0] - x0, A[1] + lift, A[2] - z0, B[0] - x0, B[1] + lift, B[2] - z0, 2.5);
+      wall(mb, B[0] - x0, B[1] + lift, B[2] - z0, A[0] - x0, A[1] + lift, A[2] - z0, 2.5);
+    }
+  }
+  // Przerwa w linii krawędziowej i poboczu drogi nadrzędnej (po stronie wlotu).
+  const hostStrips = NEAR_STRIPS[host.kind];
+  const line = hostStrips.find((st) => st.color === LINE && st.from > 0);
+  if (!line || lod > 0 || host.kind === 'highway') return;
+  const [hx, hz] = normalAtS(host, hit.s);
+  // Strona drogi nadrzędnej, po której jest wlot (+1 po prawej od kierunku a → b).
+  const [ax, , az] = offsetPoint(host, hit.s, 0);
+  const sideSign = (mx - ax) * hx + (mz - az) * hz >= 0 ? 1 : -1;
+  const s0 = Math.min(...extent);
+  const s1 = Math.max(...extent);
+  const hostColor = (FAR_STRIPS[host.kind][0] ?? hostStrips[0]!).color;
+  mb.color(hostColor);
+  const n = Math.max(1, Math.ceil((s1 - s0) / 2));
+  for (let q = 0; q < n; q++) {
+    const sa = s0 + ((s1 - s0) * q) / n;
+    const sb = s0 + ((s1 - s0) * (q + 1)) / n;
+    const a0 = offsetPoint(host, sa, sideSign * (line.from - 0.02));
+    const a1 = offsetPoint(host, sa, sideSign * hostHalf);
+    const b0 = offsetPoint(host, sb, sideSign * (line.from - 0.02));
+    const b1 = offsetPoint(host, sb, sideSign * hostHalf);
+    const y = yOff + 0.01;
+    mb.quadUp([
+      [a0[0] - x0, a0[1] + y, a0[2] - z0],
+      [a1[0] - x0, a1[1] + y, a1[2] - z0],
+      [b1[0] - x0, b1[1] + y, b1[2] - z0],
+      [b0[0] - x0, b0[1] + y, b0[2] - z0],
+    ]);
+  }
+}
+
+function normalAtS(e: RoadEdge, s: number): [number, number] {
+  let k = 0;
+  while (k < e.count - 2 && e.ss[k + 1]! < s) k++;
+  return normalAt(e, k);
+}
+
 /** Wnętrze tunelu między próbkami k i k2: ściany po obu stronach jezdni, sklepienie i pas lamp. */
 function emitTunnel(mb: MeshBuilder, e: RoadEdge, k: number, k2: number, strips: Strip[], yOff: number, x0: number, z0: number) {
   const [n1x, n1z] = normalAt(e, k);
@@ -380,25 +536,76 @@ function emitTunnel(mb: MeshBuilder, e: RoadEdge, k: number, k2: number, strips:
   }
 }
 
-/** Portal tunelu w próbce k: betonowa ściana czołowa wokół wlotu (dwa filary i nadproże). */
-function emitPortal(mb: MeshBuilder, e: RoadEdge, k: number, strips: Strip[], yOff: number, x0: number, z0: number) {
-  const [nx, nz] = normalAt(e, k);
-  const x = e.xs[k]! - x0;
-  const z = e.zs[k]! - z0;
-  const y = e.ys[k]! + yOff;
+/**
+ * Portal tunelu w próbce k: ściana czołowa wokół wlotu ze skrzydłami. Ściana stoi
+ * w płaszczyźnie, na której kończy się przekop, i sięga od dna przekopu do terenu
+ * nad tunelem (siatka terenu jest na tej płaszczyźnie przecięta, chunkGeometry.ts),
+ * więc wlot jest zawsze odsłonięty, a uskok terenu przykryty betonem.
+ */
+function emitPortal(mb: MeshBuilder, world: World, e: RoadEdge, k: number, entry: boolean, strips: Strip[], yOff: number, lod: number, x0: number, z0: number) {
+  const P = portalOf(e, e.ss[k]!, entry);
+  const y = P.y + yOff;
   const lo = strips[0]!.from - TUNNEL_SIDE;
   const hi = strips[strips.length - 1]!.to + TUNNEL_SIDE;
   const H = TUNNEL_HEIGHT;
-  const P = (o: number, h: number): [number, number, number] => [x + nx * o, y + h, z + nz * o];
+  const heightAt = (x: number, z: number) => world.heightAt(x, z, lod);
+  // Strona a → b: prawa normalna płaszczyzny portalu względem osi drogi (lo/hi liczone od osi w prawo).
+  const [nx, nz] = normalAt(e, k);
+  const flip = nx * P.rx + nz * P.rz < 0 ? -1 : 1;
+  const at = (o: number): [number, number] => [P.x + P.rx * o * flip, P.z + P.rz * o * flip];
+  const STEP = 1;
+  const samples: { o: number; bottom: number; top: number; need: boolean }[] = [];
+  for (let o = -P.reach; o <= P.reach + 1e-9; o += STEP) {
+    const [x, z] = at(o);
+    const [bottom, top] = portalEdgeHeights(heightAt, P, x, z);
+    const core = o > lo - PORTAL_WIDE && o < hi + PORTAL_WIDE;
+    // Nad wlotem i przy nim ściana ma co najmniej wysokość portalu; dalej tylko tam, gdzie jest uskok terenu.
+    samples.push({
+      o,
+      bottom: (core ? Math.min(bottom, y) : bottom) - 0.3,
+      top: Math.max(top + 0.3, core ? y + H + PORTAL_TOP : -Infinity),
+      need: core || top - bottom > 0.05,
+    });
+  }
   mb.color(CONCRETE);
-  mb.quad([P(lo - PORTAL_WIDE, -PORTAL_BELOW), P(lo, -PORTAL_BELOW), P(lo, H + PORTAL_TOP), P(lo - PORTAL_WIDE, H + PORTAL_TOP)]);
-  mb.quad([P(hi, -PORTAL_BELOW), P(hi + PORTAL_WIDE, -PORTAL_BELOW), P(hi + PORTAL_WIDE, H + PORTAL_TOP), P(hi, H + PORTAL_TOP)]);
-  mb.quad([P(lo, H), P(hi, H), P(hi, H + PORTAL_TOP), P(lo, H + PORTAL_TOP)]);
-  // Gzyms: grubsza belka na górze portalu.
+  const P3 = (o: number, h: number): [number, number, number] => {
+    const [x, z] = at(o);
+    return [x - x0, h, z - z0];
+  };
+  for (let q = 0; q + 1 < samples.length; q++) {
+    const a = samples[q]!;
+    const b = samples[q + 1]!;
+    if (!a.need && !b.need) continue;
+    // Wlot: między ścianami tunelu ściana zaczyna się dopiero nad sklepieniem.
+    const inA = a.o >= lo && a.o <= hi;
+    const inB = b.o >= lo && b.o <= hi;
+    const ba = inA ? y + H : a.bottom;
+    const bb = inB ? y + H : b.bottom;
+    if (inA !== inB) {
+      // Krawędź wlotu dokładnie na ścianie tunelu.
+      const edge = inA ? hi : lo;
+      const t = (edge - a.o) / (b.o - a.o);
+      const tTop = a.top + (b.top - a.top) * t;
+      const tBottom = a.bottom + (b.bottom - a.bottom) * t;
+      if (inA) {
+        mb.quad([P3(a.o, ba), P3(edge, y + H), P3(edge, tTop), P3(a.o, a.top)]);
+        mb.quad([P3(edge, tBottom), P3(b.o, bb), P3(b.o, b.top), P3(edge, tTop)]);
+      } else {
+        mb.quad([P3(a.o, ba), P3(edge, tBottom), P3(edge, tTop), P3(a.o, a.top)]);
+        mb.quad([P3(edge, y + H), P3(b.o, bb), P3(b.o, b.top), P3(edge, tTop)]);
+      }
+      continue;
+    }
+    mb.quad([P3(a.o, ba), P3(b.o, bb), P3(b.o, b.top), P3(a.o, a.top)]);
+  }
+  // Gzyms nad wlotem.
   mb.color(CONCRETE_DARK);
-  const [tx, tz] = [-nz, nx];
-  const Q = (o: number, h: number, f: number): [number, number, number] => [x + nx * o + tx * f, y + h, z + nz * o + tz * f];
-  mb.quadUp([Q(lo - PORTAL_WIDE, H + PORTAL_TOP, -1), Q(hi + PORTAL_WIDE, H + PORTAL_TOP, -1), Q(hi + PORTAL_WIDE, H + PORTAL_TOP, 1), Q(lo - PORTAL_WIDE, H + PORTAL_TOP, 1)]);
+  const top = Math.max(...samples.filter((s) => s.o >= lo - PORTAL_WIDE && s.o <= hi + PORTAL_WIDE).map((s) => s.top));
+  const Q = (o: number, f: number): [number, number, number] => {
+    const [x, z] = at(o);
+    return [x - P.ix * f - x0, top, z - P.iz * f - z0];
+  };
+  mb.quadUp([Q(lo - PORTAL_WIDE, -1), Q(hi + PORTAL_WIDE, -1), Q(hi + PORTAL_WIDE, 1), Q(lo - PORTAL_WIDE, 1)]);
 }
 
 /** Prostopadła do osi w próbce k (w prawo od kierunku a → b), jednostkowa. */

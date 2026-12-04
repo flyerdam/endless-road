@@ -3,8 +3,9 @@ import { Soundscape } from './audio/soundscape';
 import { seedFromString } from './core/hash';
 import { GENERATOR_VERSION } from './core/version';
 import { DriveControls } from './input/driveControls';
+import { TouchControls, prefersTouch } from './input/touchControls';
 import { addNightGlow, Atmosphere } from './render/atmosphere';
-import { CarModel } from './render/carModel';
+import { CarModel, OffroadModel } from './render/carModel';
 import { ChaseCamera } from './render/chaseCamera';
 import { FlyCamera } from './render/flyCamera';
 import { DirectionSignLayer } from './render/directionSignLayer';
@@ -13,6 +14,7 @@ import { Prefetcher } from './render/prefetch';
 import { createScene } from './render/scene';
 import { ChunkStreamer } from './render/streaming';
 import { MotorcycleModel, TruckModel, type VehicleModel } from './render/vehicleModels';
+import { TireEffects } from './render/tireEffects';
 import { ChunkWorkerPool } from './render/workerPool';
 import { isCurrentDiscovery, loadSave, writeSave, type Discovery, type Quality } from './save';
 import { JournalView } from './ui/journal';
@@ -83,6 +85,8 @@ const signs = new PlaceSignLayer();
 scene.add(signs.group);
 const directions = new DirectionSignLayer();
 scene.add(directions.group);
+const tireEffects = new TireEffects();
+scene.add(tireEffects.points);
 
 const fly = new FlyCamera(camera, canvas);
 fly.enabled = false;
@@ -90,6 +94,12 @@ const chase = new ChaseCamera(camera, canvas);
 const controls = new DriveControls();
 const sound = new Soundscape();
 const map = new MapView(document.body);
+// Przyciski dotykowe udają klawisze: przytrzymanie steruje jazdą, wciśnięcie to skrót.
+const touch = new TouchControls(document.body, {
+  hold: (code, down) => controls.hold(code, down),
+  command: (code) => command(code),
+});
+if (prefersTouch()) touch.setEnabled(true);
 const signpost = new SignpostView(document.body);
 const route = new RouteTracker();
 const prefetch = new Prefetcher();
@@ -166,6 +176,7 @@ function placeCar(pose: Pose) {
   camera.position.z -= dz;
   setOrigin(origin.x + dx, origin.z + dz);
   car.place(pose.x, pose.z, pose.yaw, ground);
+  tireEffects.clear();
   chase.reset();
   route.reset();
   cruise.active = false;
@@ -179,6 +190,7 @@ function teleportFly(wx: number, wz: number, height = 80) {
 function modelFor(spec: VehicleSpec): VehicleModel {
   if (spec.wheels === 2) return new MotorcycleModel();
   if (spec.trailer) return new TruckModel();
+  if (spec.offroad) return new OffroadModel();
   return new CarModel();
 }
 
@@ -351,11 +363,38 @@ const menu = new Menu({
     }
   },
   onJournal: () => openJournal(),
+  onReset: () => {
+    // Ten sam seed od początku: auto na starcie, pusty dziennik i licznik kilometrów.
+    save.discoveries[seedText] = [];
+    save.distance[seedText] = 0;
+    setSeed(seedText);
+    persist();
+    syncMenu('Ruszaj');
+    menu.say('Świat zaczęty od nowa: jesteś na starcie, dziennik jest pusty.');
+  },
 });
+
+/** Liczba z odmianą: 1 odkrycie, 2–4 odkrycia, 5 odkryć. */
+function plural(n: number, one: string, few: string, many: string): string {
+  const d = n % 10;
+  const t = n % 100;
+  return n === 1 ? one : d >= 2 && d <= 4 && (t < 12 || t > 14) ? few : many;
+}
+
+/** Odświeża menu: seed, pojazd, ustawienia i krótka informacja o świecie. */
+function syncMenu(continueLabel: string) {
+  const km = (save.distance[seedText] ?? 0) / 1000;
+  const found = discoveries().length;
+  const info =
+    km < 0.05 && found === 0
+      ? `Świat „${seedText}”: nowa podróż.`
+      : `Świat „${seedText}”: przejechane ${km.toFixed(1)} km · ${found} ${plural(found, 'odkrycie', 'odkrycia', 'odkryć')}.`;
+  menu.sync({ seed: seedText, vehicle: VEHICLES.indexOf(car.spec), quality: save.quality, sound: !sound.muted, continueLabel, info });
+}
 
 function openMenu() {
   paused = true;
-  menu.sync({ seed: seedText, vehicle: VEHICLES.indexOf(car.spec), quality: save.quality, sound: !sound.muted, continueLabel: 'Jedź dalej' });
+  syncMenu('Jedź dalej');
   menu.open();
   persist();
 }
@@ -376,6 +415,10 @@ function resume() {
   paused = false;
   sound.start();
   canvas.focus();
+  // Na telefonie gra zajmuje cały ekran (bez paska adresu); odmowa niczego nie psuje.
+  if (touch.isEnabled && !document.fullscreenElement) {
+    document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {});
+  }
 }
 
 function openJournal() {
@@ -403,21 +446,33 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (menu.isOpen || journal.isOpen) return;
+  if (e.code === 'F3') {
+    e.preventDefault();
+    debugPanel.hidden = !debugPanel.hidden;
+    return;
+  }
+  command(e.code);
+});
+
+/** Skrót gry z klawiatury albo z przycisku dotykowego. */
+function command(code: string) {
+  if (menu.isOpen || journal.isOpen) return;
   sound.start();
 
   if (mode === 'drive' && cruise.active) {
     // W trybie cruise strzałki wybierają kierunek i prędkość zamiast sterować.
-    if (e.code === 'ArrowLeft' || e.code === 'KeyA') route.select(world, -1);
-    if (e.code === 'ArrowRight' || e.code === 'KeyD') route.select(world, 1);
-    if (e.code === 'ArrowUp' || e.code === 'KeyW') cruise.adjust(10, car.spec.maxSpeed);
-    if (e.code === 'ArrowDown' || e.code === 'KeyS') cruise.adjust(-10, car.spec.maxSpeed);
+    if (code === 'ArrowLeft' || code === 'KeyA') route.select(world, -1);
+    if (code === 'ArrowRight' || code === 'KeyD') route.select(world, 1);
+    if (code === 'ArrowUp' || code === 'KeyW') cruise.adjust(10, car.spec.maxSpeed);
+    if (code === 'ArrowDown' || code === 'KeyS') cruise.adjust(-10, car.spec.maxSpeed);
   }
-  switch (e.code) {
+  switch (code) {
     case 'Digit1':
     case 'Digit2':
     case 'Digit3':
     case 'Digit4':
-      if (mode === 'drive') switchVehicle(Number(e.code.slice(5)) - 1);
+    case 'Digit5':
+      if (mode === 'drive') switchVehicle(Number(code.slice(5)) - 1);
       break;
     case 'KeyC':
       if (mode === 'drive') {
@@ -458,12 +513,8 @@ window.addEventListener('keydown', (e) => {
         if (pose) placeCar(pose);
       }
       break;
-    case 'F3':
-      e.preventDefault();
-      debugPanel.hidden = !debugPanel.hidden;
-      break;
   }
-});
+}
 
 $<HTMLButtonElement>('#menu-open').addEventListener('click', () => openMenu());
 window.addEventListener('pagehide', persist);
@@ -506,7 +557,7 @@ if (new URLSearchParams(window.location.search).get('check') === 'determinism') 
     setSeed(save.seed, at);
   }
   const returning = discoveries().length > 0 || (save.distance[seedText] ?? 0) > 0;
-  menu.sync({ seed: seedText, vehicle: save.vehicle, quality: save.quality, sound: save.sound, continueLabel: returning ? 'Jedź dalej' : 'Ruszaj' });
+  syncMenu(returning ? 'Jedź dalej' : 'Ruszaj');
   menu.open();
   const urlVersion = params.get('v');
   if (urlSeed !== null && urlVersion !== null && urlVersion !== String(GENERATOR_VERSION)) {
@@ -563,7 +614,14 @@ renderer.setAnimationLoop((now: number) => {
     throttle = 0;
   }
 
+  touch.setVisible(!paused && mode === 'drive');
+  touch.setCruise(cruise.active);
   model.update(car, origin.x, origin.z, paused ? 0 : dt, braking);
+  {
+    // Dym i kurz spod kół; rozmiar cząstek w metrach przeliczany na piksele.
+    const scale = renderer.domElement.height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
+    tireEffects.update(paused ? 0 : dt, mode === 'drive' && !paused ? car : null, origin.x, origin.z, scale, 1 - 0.8 * atmosphere.light.night);
+  }
   if (mode === 'drive') {
     chase.update(paused ? 0.016 : dt, car, origin.x, origin.z, chaseFloor);
     // W tunelu kamera zostaje pod sklepieniem.
@@ -592,6 +650,7 @@ renderer.setAnimationLoop((now: number) => {
     throttle: mode === 'drive' ? throttle : 0,
     surface: car.surface,
     night: atmosphere.light.night,
+    skid: mode === 'drive' && !paused ? car.skid : 0,
   });
 
   const snap = 64;
@@ -631,7 +690,7 @@ renderer.setAnimationLoop((now: number) => {
 
     const total = (save.distance[seedText] ?? 0) / 1000;
     const found = discoveries().length;
-    topbar.textContent = `${seedText} · ${atmosphere.clock.label()}${atmosphere.clock.paused ? ' ⏸' : ''} · ${total.toFixed(1)} km · ${found} ${found === 1 ? 'odkrycie' : 'odkryć'}`;
+    topbar.textContent = `${seedText} · ${atmosphere.clock.label()}${atmosphere.clock.paused ? ' ⏸' : ''} · ${total.toFixed(1)} km · ${found} ${plural(found, 'odkrycie', 'odkrycia', 'odkryć')}`;
 
     const info2 = [SURFACES[car.surface].label];
     const roadName = route.label(world)?.text;
@@ -681,6 +740,7 @@ if (import.meta.env.DEV) {
       chase,
       atmosphere,
       car: () => car,
+      tireEffects,
       camera,
       origin,
       map,

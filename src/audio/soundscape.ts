@@ -8,6 +8,8 @@ export interface SoundState {
   surface: SurfaceKind;
   /** 0 w dzień, 1 nocą. */
   night: number;
+  /** Poślizg kół 0–1 (pisk opon na asfalcie). */
+  skid?: number;
 }
 
 /** Brzmienie silnika: częstotliwość na biegu jałowym i przy maksymalnych obrotach (Hz). */
@@ -15,6 +17,7 @@ const ENGINE: Record<string, { idle: number; top: number; gear: number; wave: Os
   auto: { idle: 32, top: 110, gear: 28, wave: 'sawtooth' },
   motocykl: { idle: 48, top: 190, gear: 32, wave: 'square' },
   tir: { idle: 22, top: 62, gear: 16, wave: 'sawtooth' },
+  terenówka: { idle: 26, top: 92, gear: 24, wave: 'sawtooth' },
 };
 
 /**
@@ -32,6 +35,8 @@ export class Soundscape {
   private engineFilter!: BiquadFilterNode;
   private engineGain!: GainNode;
   private rollFilter!: BiquadFilterNode;
+  private squealGain!: GainNode;
+  private squealFilter!: BiquadFilterNode;
   private rollGain!: GainNode;
   private windGain!: GainNode;
   private cricketGain!: GainNode;
@@ -76,6 +81,20 @@ export class Soundscape {
     this.rollGain.gain.value = 0;
     roll.connect(this.rollFilter).connect(this.rollGain).connect(this.master);
     roll.start();
+
+    // Pisk opon: wąskie pasmo szumu, słychać je tylko w poślizgu na asfalcie.
+    const squeal = ctx.createBufferSource();
+    squeal.buffer = noise;
+    squeal.loop = true;
+    squeal.playbackRate.value = 1.3;
+    this.squealFilter = ctx.createBiquadFilter();
+    this.squealFilter.type = 'bandpass';
+    this.squealFilter.frequency.value = 1700;
+    this.squealFilter.Q.value = 14;
+    this.squealGain = ctx.createGain();
+    this.squealGain.gain.value = 0;
+    squeal.connect(this.squealFilter).connect(this.squealGain).connect(this.master);
+    squeal.start();
 
     // Wiatr: niski szum, głośność rośnie z kwadratem prędkości.
     const wind = ctx.createBufferSource();
@@ -139,6 +158,9 @@ export class Soundscape {
     this.rollFilter.Q.value = grass ? 0.6 : 1.2;
     this.rollGain.gain.setTargetAtTime(speedFactor * (grass ? 0.35 : 0.12), t, 0.15);
     this.windGain.gain.setTargetAtTime(speedFactor * speedFactor * 0.25, t, 0.3);
+    const skid = state.surface === 'asphalt' && v > 1 ? Math.max(0, (state.skid ?? 0) - 0.15) : 0;
+    this.squealGain.gain.setTargetAtTime(skid * 0.9, t, 0.06);
+    this.squealFilter.frequency.setTargetAtTime(1500 + 500 * Math.min(1, v / 25), t, 0.1);
     this.cricketGain.gain.setTargetAtTime(state.night > 0.5 ? 0.012 : 0, t, 1.5);
 
     // Ptaki za dnia: krótkie ćwierknięcia w losowych odstępach (losowość dźwięku, nie świata).
