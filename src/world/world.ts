@@ -8,6 +8,7 @@ import { RoadField, type RoadHit } from './roadField';
 import { RoadNetwork, type RoadEdge } from './roads';
 import { SettlementLayer, type Settlement } from './settlements';
 import { createTerrain, WATER_LEVEL, type Terrain } from './terrain';
+import { TrailLayer } from './trails';
 
 /**
  * Cały świat dla jednego seeda: naturalny teren, sieć dróg, osady i końcowa
@@ -19,7 +20,7 @@ export interface World {
   readonly terrain: Terrain;
   readonly roads: RoadNetwork;
   readonly settlements: SettlementLayer;
-  /** Drogi sieci i ulice osad, które mogą przechodzić przez region (I, J). */
+  /** Drogi sieci, ulice osad i trasy terenowe, które mogą przechodzić przez region (I, J). */
   roadsAround(I: number, J: number): RoadEdge[];
   /** Pole dróg dla chunku (cachowane). */
   fieldForChunk(cx: number, cz: number): RoadField;
@@ -46,12 +47,17 @@ export function createWorld(seed: number, fieldCacheSize = 32): World {
     return smoothstep(-0.06, 0.22, n) * (1 - smoothstep(130, 168, h)) * smoothstep(WATER_LEVEL + 2.5, WATER_LEVEL + 8, h);
   };
   const settlements = new SettlementLayer(terrain, roads, (x, z) => forestAt(x, z));
+  const trails = new TrailLayer(seed, terrain, roads, settlements, (x, z) => forestAt(x, z));
   const fields = new BoundedCache<string, RoadField>(fieldCacheSize);
   const windows = new BoundedCache<string, RoadEdge[]>(32);
   const buildings = new BoundedCache<string, Building[]>(256);
 
   const roadsAround = (I: number, J: number) =>
-    windows.getOrCreate(`${I},${J}`, () => [...roads.edgesAround(I, J), ...settlements.streetsAround(I, J)]);
+    windows.getOrCreate(`${I},${J}`, () => [
+      ...roads.edgesAround(I, J),
+      ...settlements.streetsAround(I, J),
+      ...trails.around(I, J),
+    ]);
 
   const fieldForChunk = (cx: number, cz: number) =>
     fields.getOrCreate(`${cx},${cz}`, () => {

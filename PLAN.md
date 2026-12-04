@@ -507,3 +507,38 @@ Kolejność: 2.1 i 2.2 (widać od razu na mapie), 2.3, 2.4, 2.5, 2.6, potem 2.7.
 ### Etap 7 — Inne urządzenia
 - Sterowanie dotykowe, preset dla telefonów, PWA offline, zmiana klawiszy i ustawienia kamery.
 - Później: zapis w chmurze i współdzielone pocztówki (Netlify Functions i baza danych).
+
+### Etap 8 — Multiplayer (koncepcja)
+
+**Punkt wyjścia.** Świat jest czystą funkcją (seed, wersja generatora), więc uczestnicy nie muszą przesyłać terenu, dróg ani budynków. Przesyłamy tylko stan dynamiczny: pozycje i sterowanie pojazdów graczy, a w przyszłości także ruch uliczny. Sesja to para `seed + v` z linku, czyli ten sam świat dla wszystkich, którzy mają ten link.
+
+**Dlaczego nie lockstep.** Deterministyczna synchronizacja wejść (wszyscy liczą to samo i wymieniają tylko sterowanie) wymaga, by fizyka dawała identyczne wyniki w każdej przeglądarce. Dla `Math.sin/cos` i sumowania w różnej kolejności to nie jest gwarantowane, więc odpada. Zamiast tego: **synchronizacja stanu z interpolacją po stronie odbiorcy** (snapshoty co 50–100 ms, bufor ok. 100–150 ms, ekstrapolacja z prędkości).
+
+**Ruch uliczny bez wysyłania stanu.** Ruch NPC może być funkcją czasu: każdy pojazd startuje z węzła grafu dróg o ustalonym czasie (z seeda), jedzie stałą prędkością po krawędziach, a pozycja to `f(seed, t)`. Wtedy wszyscy widzą te same auta w tym samym miejscu bez serwera. Wymaga to, żeby ruch NPC nie zależał od gracza (np. bez reagowania na niego), albo żeby reagowanie było tylko kosmetyczne.
+
+**Architektura do wyboru:**
+
+| Wariant | Jak działa | Plusy | Minusy |
+|---|---|---|---|
+| A. Duch z nagrania (async) | Zapis trajektorii przejazdu (stan co 0,1 s) i odtwarzanie jako „cień” | Bez serwera, zero kosztów, działa od razu | Brak udziału na żywo |
+| B. Przekaźnik (relay) | Pokój = `seed + v`, serwer tylko przekazuje snapshoty; klient liczy własną fizykę | Prosto, tanio, stabilne | Brak autorytetu serwera (do relaksu wystarcza) |
+| C. P2P (WebRTC) | Gracze łączą się bezpośrednio, Netlify Function tylko wymienia oferty SDP | Bez stałego serwera | NAT wymaga serwera TURN; sensowne do ok. 4–8 graczy |
+| D. Serwer autorytatywny | Serwer liczy fizykę, klienci wysyłają wejścia | Brak oszustw, spójny stan | Najdroższe; wymaga backendu z WebSocketami |
+
+Netlify Functions to krótkie żądania HTTP, więc nie utrzymają połączenia w czasie rzeczywistym. Do wariantów B i D potrzebny jest zewnętrzny serwer WebSocket (np. usługa typu PartyKit, Cloudflare Durable Objects lub własny kontener).
+
+**Protokół (wariant B).**
+- Wiadomość co ok. 66 ms: `id`, czas nadawcy, `x, z, y` (float64, współrzędne świata), `yaw, pitch, roll`, prędkość, typ pojazdu, nawierzchnia.
+- Zegar: wymiana pingów, żeby przeliczać czas nadawcy na czas lokalny.
+- Zasięg: wysyłamy tylko graczy w promieniu kilku chunków (podział na chunki już istnieje).
+- Teleport: gdy błąd pozycji przekracza próg (np. 20 m), nie interpolujemy, tylko skaczemy.
+
+**Kolizje między graczami.** Na początku duchy bez fizyki, czyli przenikanie. Później: lekki „soft collision” na podstawie obrysów z `Ground.buildings`, z tym że obrys innego gracza jest dokładany tylko po stronie klienta (bez autorytetu).
+
+**Plan etapów:**
+1. Nagrania przejazdów i duch (wariant A). Mała praca, pokazuje wartość sieci bez infrastruktury.
+2. Pokój przez przekaźnik (wariant B) dla linku `seed + v`, z interpolacją i kanałem presence.
+3. Wspólny ruch uliczny jako funkcja czasu (bez synchronizacji NPC).
+4. Ewentualnie P2P (C) albo serwer autorytatywny (D), jeśli pojawi się potrzeba wyścigów.
+
+**Ryzyka.** Koszt i utrzymanie serwera (rozwiązanie: start bez stałego backendu), zgodność wersji generatora (pokój zawsze z numerem `v`), prywatność (tylko anonimowe identyfikatory, bez danych osobowych w protokole) oraz wydajność na telefonach przy wielu duchach (limit widocznych graczy).

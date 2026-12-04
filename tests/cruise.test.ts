@@ -19,7 +19,9 @@ function cruiseRun(seedText: string, minutes: number, spec: VehicleSpec = CAR) {
   const world = createWorld(seedFromString(seedText));
   const ground = worldGround(world);
   const car = new Vehicle(spec);
-  const pose = spawnPose(world);
+  // Długość pojazdu z naczepą: start musi być płaski na całej długości zestawu.
+  const span = spec.halfLength * 2 + (spec.trailer ? spec.trailer.hitch + spec.trailer.length : 0);
+  const pose = spawnPose(world, span);
   car.place(pose.x, pose.z, pose.yaw, ground);
   const route = new RouteTracker();
   const builtUp = (x: number, z: number) => {

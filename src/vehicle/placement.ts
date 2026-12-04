@@ -1,6 +1,6 @@
 import { REGION_SIZE } from '../world/constants';
 import { LANE_OFFSETS } from '../world/roadProfile';
-import { SAMPLE_SPACING, type RoadEdge } from '../world/roads';
+import { inTunnel, onDeck, SAMPLE_SPACING, type RoadEdge } from '../world/roads';
 import type { World } from '../world/world';
 import { forwardOf, yawOf } from './vehicle';
 
@@ -73,13 +73,40 @@ export function nearestRoadPose(world: World, x: number, z: number, yaw?: number
 }
 
 /** Pozycja startowa świata: autostrada wychodząca z dużego miasta najbliżej (0, 0). */
-export function spawnPose(world: World): Pose {
+/**
+ * Fragment drogi, na którym pojazd o długości `span` (m) stoi płasko: bez mostu,
+ * tunelu i większej różnicy wysokości niż ok. 4% spadku. Szukamy od `start` w stronę `dir`.
+ * Długi zestaw (tir z naczepą) na krawędzi wiaduktu zwisa nad dołem i spadłby, więc takie miejsca omijamy.
+ */
+function flatSpan(e: RoadEdge, start: number, dir: 1 | -1, span: number): number | null {
+  const m = Math.ceil((span / 2 + 2) / SAMPLE_SPACING);
+  const limit = Math.floor(e.count * 0.4);
+  for (let t = 0; t <= limit; t++) {
+    const k = start + dir * t;
+    if (k - m < 0 || k + m >= e.count) return null;
+    let lo = Infinity;
+    let hi = -Infinity;
+    let ok = true;
+    for (let i = k - m; i <= k + m && ok; i++) {
+      const s = e.ss[i]!;
+      if (onDeck(e, s) || inTunnel(e, s)) ok = false;
+      lo = Math.min(lo, e.ys[i]!);
+      hi = Math.max(hi, e.ys[i]!);
+    }
+    if (ok && hi - lo <= 0.1 + 0.04 * span) return k;
+  }
+  return null;
+}
+
+/** Miejsce startu: kawałek autostrady za miastem, płaski na całej długości `span` (m) pojazdu. */
+export function spawnPose(world: World, span = 0): Pose {
   const [i, j] = world.roads.grid.metro(0, 0);
   const e = world.roads.edgesOfNode(i, j).find((x) => x.kind === 'highway');
   if (e) {
     // Kawałek za miastem, w stronę od niego.
     const fromA = e.a.i === i && e.a.j === j;
-    const k = Math.floor(e.count * (fromA ? 0.3 : 0.7));
+    const start = Math.floor(e.count * (fromA ? 0.3 : 0.7));
+    const k = flatSpan(e, start, fromA ? 1 : -1, span) ?? start;
     return poseOnEdge(world, e, k, fromA ? 1 : -1);
   }
   const n = world.roads.grid.node(i, j);

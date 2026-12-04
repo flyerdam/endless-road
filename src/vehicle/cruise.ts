@@ -9,6 +9,12 @@ export const SPEED_LIMITS = { highway: 140 / 3.6, national: 90 / 3.6, regional: 
 /** Komfortowe przyspieszenie boczne i opóźnienie w trybie cruise (m/s²). */
 const COMFORT_LATERAL = 2.6;
 const COMFORT_BRAKE = 1.8;
+/**
+ * Hamulec proporcjonalnie do nadwyżki prędkości: 0,1 na każdy 1 m/s, czyli ok. 0,8 m/s² opóźnienia
+ * na każdy 1 m/s błędu (pełny hamulec to ok. 1 g). Poprzednie 0,25 dawało 1,0 już przy kilku m/s
+ * różnicy, a motocykl przy skręcie i pełnym hamulcu tracił przyczepność.
+ */
+const BRAKE_GAIN = 0.1;
 
 /** Prawy (zewnętrzny) pas: spokojna jazda. */
 export function cruiseLane(e: RoadEdge): number {
@@ -86,7 +92,7 @@ export class Cruise {
     const err = target - v;
     return {
       throttle: err > 0 ? Math.min(1, err * 0.35 + 0.08) : 0,
-      brake: err < -1.2 ? Math.min(1, -err * 0.25) : 0,
+      brake: err < -1.2 ? Math.min(1, -err * BRAKE_GAIN) : 0,
       steer,
       handbrake: false,
       analogSteer: true,

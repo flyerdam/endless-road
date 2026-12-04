@@ -1,12 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { seedFromString } from '../src/core/hash';
 import { LEVEL_HEIGHT } from '../src/world/junctions';
-import { onDeck, samplePoint, type RoadEdge } from '../src/world/roads';
+import { inTunnel, onDeck, samplePoint, type RoadEdge } from '../src/world/roads';
 import { CHUNK_SIZE } from '../src/world/constants';
 import { buildObjectGeometry, FOOTPRINT_STRIDE } from '../src/world/objectGeometry';
 import { junctionShape } from '../src/world/junctionGeometry';
 import type { Footprint } from '../src/vehicle/ground';
-import { yawOf } from '../src/vehicle/vehicle';
 import { createWorld } from '../src/world/world';
 import { Cruise } from '../src/vehicle/cruise';
 import { worldGround } from '../src/vehicle/ground';
@@ -295,14 +294,29 @@ describe('węzły w metropoliach i przy miejscowościach (seed polska)', () => {
       prints.push({ x: f[o]! + cx * CHUNK_SIZE, z: f[o + 1]! + cz * CHUNK_SIZE, ux: f[o + 2]!, uz: f[o + 3]!, vx: f[o + 4]!, vz: f[o + 5]!, w: f[o + 6]!, d: f[o + 7]!, base: f[o + 8]!, top: f[o + 9]! });
     }
     const g = worldGround(w, (x, z, r) => prints.filter((p) => Math.hypot(p.x - x, p.z - z) < r + Math.hypot(p.w, p.d)));
-    const p = w.roads.layout(i, j).pairs.find((q) => q.level > 0)!;
-    for (const dir of [1, -1]) {
-      const tx = p.tx * dir;
-      const tz = p.tz * dir;
-      // Pas przy pasie rozdziału, który biegnie dokładnie nad wyspą ronda.
+    // Start na autostradzie ok. 100–300 m przed węzłem, na asfalcie poza płytą wiaduktu, z obu stron.
+    let starts = 0;
+    for (const e of w.roads.edgesOfNode(i, j)) {
+      if (e.kind !== 'highway') continue;
+      const fromA = e.a.i === i && e.a.j === j;
+      const nodeK = fromA ? 0 : e.count - 1;
+      const dir: 1 | -1 = fromA ? -1 : 1; // jedziemy w stronę węzła
+      let k = -1;
+      for (let d = 20; d <= 60 && k < 0; d++) {
+        const c = fromA ? nodeK + d : nodeK - d;
+        if (c < 0 || c >= e.count) break;
+        if (!onDeck(e, e.ss[c]!) && !inTunnel(e, e.ss[c]!)) k = c;
+      }
+      expect(k, `start ${i},${j}`).toBeGreaterThanOrEqual(0);
+      starts++;
+      const pose = poseOnEdge(w, e, k, dir);
       const car = new Vehicle(CAR);
-      car.place(n.x - tx * 150 - tz * 3.9, n.z - tz * 150 + tx * 3.9, yawOf(tx, tz), g);
+      car.place(pose.x, pose.z, pose.yaw, g);
       car.speed = 25;
+      // Kierunek jazdy: od startu do węzła.
+      const ux = n.x - pose.x;
+      const uz = n.z - pose.z;
+      const len = Math.hypot(ux, uz);
       let minV = Infinity;
       for (let t = 0; t < 10; t += DT) {
         car.update(DT, { throttle: 0.5, brake: 0, steer: 0, handbrake: false }, g);
@@ -310,8 +324,9 @@ describe('węzły w metropoliach i przy miejscowościach (seed polska)', () => {
       }
       expect(minV).toBeGreaterThan(12);
       // Auto minęło węzeł.
-      expect((car.x - n.x) * tx + (car.z - n.z) * tz).toBeGreaterThan(50);
+      expect(((car.x - n.x) * ux + (car.z - n.z) * uz) / len).toBeGreaterThan(50);
     }
+    expect(starts).toBeGreaterThan(0);
   }, 60_000);
 });
 
